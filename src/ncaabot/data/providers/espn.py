@@ -64,7 +64,9 @@ def parse_scoreboard_event(sport: Sport, e: dict[str, Any]) -> GameRec:
     if set(sides) != {"home", "away"}:
         raise EspnParseError(f"event {e.get('id')}: competitors not home/away: {list(sides)}")
     st = (c.get("status") or e.get("status") or {}).get("type") or {}
-    status = normalize_espn_status(st.get("name", ""), st.get("state", ""), bool(st.get("completed")))
+    status = normalize_espn_status(
+        st.get("name", ""), st.get("state", ""), bool(st.get("completed"))
+    )
     season = e.get("season") or {}
     notes = "; ".join(n.get("headline", "") for n in c.get("notes") or [] if n.get("headline"))
     scored = status in ("final", "in_progress")
@@ -119,7 +121,12 @@ def parse_summary_box(summary: dict[str, Any]) -> tuple[BoxRec, ...]:
             BoxRec(
                 espn_team_id=tid,
                 points=pts,
-                fgm=fgm, fga=fga, fg3m=fg3m, fg3a=fg3a, ftm=ftm, fta=fta,
+                fgm=fgm,
+                fga=fga,
+                fg3m=fg3m,
+                fg3a=fg3a,
+                ftm=ftm,
+                fta=fta,
                 orb=_int_or_none(stats.get("offensiveRebounds")),
                 drb=_int_or_none(stats.get("defensiveRebounds")),
                 trb=_int_or_none(stats.get("totalRebounds")),
@@ -174,8 +181,10 @@ class EspnProvider:
 
     def box_score(self, sport: Sport, espn_game_id: str) -> tuple[BoxRec, ...]:
         cached = self._cache.get_json(f"espn/{sport}/summary", espn_game_id)
-        d = cached if cached is not None else self._http.get_json(
-            self._url(sport, "summary"), {"event": espn_game_id}
+        d = (
+            cached
+            if cached is not None
+            else self._http.get_json(self._url(sport, "summary"), {"event": espn_game_id})
         )
         box = parse_summary_box(d)
         if cached is None and box:
