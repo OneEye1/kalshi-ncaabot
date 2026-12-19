@@ -31,6 +31,9 @@ dev = [
     "pytest>=8.2",
     "ruff>=0.5",
 ]
+dashboard = [
+    "streamlit>=1.40,<2",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

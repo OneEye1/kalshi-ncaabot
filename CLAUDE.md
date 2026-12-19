@@ -30,7 +30,8 @@ ncaabot train [--sport mbb] [--tune]   # fit/select/evaluate models, compare wit
 ncaabot predict [--days 2]       # pre-game probabilities for upcoming games (stored)
 ncaabot report --out docs/MODEL_REPORTS/<file>.md
 ncaabot paper status|cycle|approve N|reject N|mode auto|pause|resume|stop|reconcile
-ncaabot paper backtest both --weight 1.0   # replay paper rules on unseen seasons
+ncaabot paper backtest both --weight 1.0 [--save]   # replay paper rules on unseen seasons
+ncaabot dashboard                # Streamlit UI on 127.0.0.1:8501 (pip install -e ".[dashboard]")
 ```
 
 ## Conventions
@@ -46,5 +47,6 @@ ncaabot paper backtest both --weight 1.0   # replay paper rules on unseen season
 - Model work is per sport, never pooled. Rating parameters are tuned on the train split only (`config/model_params.json`); candidates are compared on valid; test is scored once. Seasons the final model was fitted on must never be used to judge it against Kalshi.
 - Models live in `data/models/<sport>/<timestamp>/` (manifest + pickle, not committed); `current.json` points to the active one.
 - Paper trading: limits come from `config/trading.json` (decision 8 defaults, `approved: false` until the owner approves). Never change limits or `model_weight` without the owner's say-so. Cash comes only from `ledger_entries`; positions are derived from fills minus settlements. `ncaabot paper reconcile` must stay clean. Settle only from Kalshi's official `result`/`settlement_value`.
+- Dashboard (`src/ncaabot/dashboard/`): `queries.py` read-only, `actions.py` writes only DB control rows and the trading config, `pages.py` UI. It must never import the Kalshi client, the paper engine or an HTTP library, never bind beyond 127.0.0.1, and never be deployed/published. Approvals go through the engine (`process_approved`), which re-checks with fresh data.
 - Write text files with `encoding="utf-8"` (Windows defaults to cp1252).
 - Update `docs/DEV_LOG.md` and the README when a phase step completes.

@@ -180,3 +180,47 @@ The women's 0.5 row is one post-hoc weight on a noisy sample (+0.9¢/contract), 
 **Open**
 - Decision 8 (limits and simulator defaults) needs the owner's approval or changes.
 - A strategy with positive out-of-sample EV is still missing. Candidates: market-relative features, line movement, early-season effects. Recorded order books (since 2026-12-18) will allow depth-aware replays.
+
+## 2026-12-19 — Phase 6: dashboard
+
+**Built**
+- `ncaabot dashboard`: a Streamlit app (optional extra `.[dashboard]`, Streamlit 1.68).
+  - Bound to 127.0.0.1 with telemetry off.
+  - Viewer toolbar, so there is no Deploy/publish button. This is set both in `.streamlit/config.toml` and on the command line.
+- `dashboard/queries.py` is read-only. Each page section is labelled by source: *paper ledger (simulated)*, *real Kalshi market data* (always with the snapshot time), *model estimates*, or *backtest*.
+- `dashboard/actions.py` writes only database control rows and `config/trading.json`. It does not import the Kalshi client, the paper engine or any HTTP library (tested). It handles:
+  - approve and reject;
+  - manual/auto mode;
+  - pause and resume;
+  - emergency stop, which blocks new paper orders and cancels everything awaiting approval;
+  - clearing a drawdown halt;
+  - saving settings. Settings are validated, written atomically, and refused with the file unchanged if invalid; the pre-tip cutoff can't go below 15 min.
+- Pages:
+  - **Portfolio**: ledger value, cash, invested, realized and unrealized P&L marked to the real bid, fees, drawdown, equity curve, open positions with their real quotes.
+  - **Opportunities**: recommendations with approve/reject and an explanation, plus the last cycle's skip reasons.
+  - **Trade history**: the full audit trail of each order: rationale, prediction, the real order books used (as a ladder), simulated fills, ledger entries, settlement.
+  - **Predictions**: model vs latest real quote.
+  - **Performance**: settled paper trades by sport, the Kalshi comparison from model manifests, and saved replays (`ncaabot paper backtest ... --save`).
+  - **Controls**: state buttons, mode, and a settings form for every limit and simulator assumption, including the approval checkbox for decision 8.
+  - **System**: data freshness, last job runs, ledger reconciliation.
+- Approval hand-off:
+  - The dashboard marks an order `approved`.
+  - `PaperEngine.process_approved()` runs on every recorder tick (15 s) under `ncaabot run --paper`. It re-checks the order with fresh real data and every risk rule, then simulates the fill, and may still reject it.
+  - On a network failure the order stays `approved` and is retried until it expires.
+- The engine re-reads `config/trading.json` before every cycle, so dashboard edits apply without a restart. Settings path: `NCAABOT_TRADING_CONFIG`.
+- `mark_equity(store=False)` for read-only views, so page refreshes don't add equity rows.
+- Tests: 200 offline (24 new). They cover:
+  - actions;
+  - the approval hand-off, including re-check rejection and a network failure;
+  - config validation;
+  - queries;
+  - every page rendered empty and populated with Streamlit `AppTest`;
+  - the Approve button, the emergency stop needing confirmation, and the settings form;
+  - a new safety test for dashboard isolation and localhost binding.
+- Shared paper test fixtures moved to `tests/paper_fixtures.py` (a pytest plugin).
+
+**Checked live**: all pages ran against the real database and showed the real ledger ($83.54, no trades), the last cycle's skip reasons, 300+ upcoming games with model and Kalshi quotes, and the Phase 4 model-vs-market results. Fixed during the check: the Deploy button, truncated labels, and the emergency-stop layout.
+
+**Open**
+- Decision 8 is still pending. It can now be approved on the Controls page.
+- Phase 7: end-to-end tests, simulator realism checks against recorded books, restart/recovery.

@@ -277,3 +277,24 @@ def test_paper_trading_code_has_no_network_access_of_its_own() -> None:
         str(p.relative_to(ROOT)) for p in files if re.search(banned, p.read_text(encoding="utf-8"))
     ]
     assert offenders == []
+
+
+def test_dashboard_never_calls_external_services() -> None:
+    """The dashboard reads the local DB and writes only control rows and the local config.
+    It must not import the Kalshi client, the paper engine (which fetches books) or any
+    HTTP/socket library, and it must bind to localhost only."""
+    files = list((SRC / "dashboard").rglob("*.py"))
+    assert files
+    banned = (
+        r"\b(import|from)\s+(httpx|requests|urllib|http\.client|socket|aiohttp|websockets)\b"
+        r"|kalshi_public|KalshiPublicClient|paper\.engine|PaperEngine"
+    )
+    offenders = [
+        str(p.relative_to(ROOT)) for p in files if re.search(banned, p.read_text(encoding="utf-8"))
+    ]
+    assert offenders == []
+    cfg = (ROOT / ".streamlit" / "config.toml").read_text(encoding="utf-8")
+    assert 'address = "127.0.0.1"' in cfg and "gatherUsageStats = false" in cfg
+    assert 'toolbarMode = "viewer"' in cfg  # no "Deploy" (publish) button
+    cli = (SRC / "cli.py").read_text(encoding="utf-8")
+    assert re.search(r'"--server\.address",\s*"127\.0\.0\.1"', cli)

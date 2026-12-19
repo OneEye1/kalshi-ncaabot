@@ -7,6 +7,9 @@ import pytest
 
 from ncaabot.marketdata.kalshi_public import KalshiPublicClient
 
+# Shared paper-trading fixtures (engine, kalshi, now, paper).
+pytest_plugins = ["paper_fixtures"]
+
 Handler = Callable[[httpx.Request], httpx.Response]
 
 

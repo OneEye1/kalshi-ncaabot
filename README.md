@@ -15,8 +15,9 @@ See [docs/MASTER_PROMPT.md](docs/MASTER_PROMPT.md) for the full specification an
 | 3. Data infrastructure: games, box scores, Kalshi↔ESPN mapping, price recording, Kalshi history | ✅ Done |
 | 4. Predictive modeling: ratings, features, model selection, test, comparison with real Kalshi prices | ✅ Done |
 | 5. Paper-trading infrastructure: simulator, ledger, EV, sizing, risk, settlement, replay backtest | ✅ Done (risk defaults awaiting approval) |
-| 6. Dashboard | Next |
-| 7–8. Integration, live paper trading | Planned |
+| 6. Dashboard: Streamlit UI, analytics, manual approval, controls, emergency stop | ✅ Done |
+| 7. Integration and testing | Next |
+| 8. Live paper trading | Planned |
 
 Details in [docs/DEV_LOG.md](docs/DEV_LOG.md).
 
@@ -78,6 +79,17 @@ ncaabot run --paper                 # recorder + predictions every 2 h + a paper
 
 Limits, simulator assumptions and the strategy live in [config/trading.json](config/trading.json). They are the PHASE1_PLAN proposals (decision 8) and are **not yet approved**. `model_weight` is 0 for both sports, so the engine only trades where the market contradicts itself (in practice never). Phase 4 and the Phase 5 replay found no out-of-sample edge for the model: trading on it alone lost 25% and hit the drawdown halt within weeks in both sports.
 
+### Dashboard
+
+```powershell
+pip install -e ".[dashboard]"       # once: installs Streamlit
+ncaabot dashboard                   # http://localhost:8501 (bound to 127.0.0.1 only)
+```
+
+Pages: Portfolio, Opportunities (approve or reject recommendations), Trade history (full explanation of each paper order, including the real order book it used), Predictions (model vs latest real Kalshi quote), Performance (settled paper trades plus backtests), Controls (start, pause, emergency stop, manual/auto, risk limits and simulator assumptions), System (data freshness, jobs, ledger reconciliation). Every section is labelled as paper (simulated), real market data, model estimates or backtest.
+
+The dashboard never calls Kalshi or any other service. It reads the local database and writes only control rows and `config/trading.json`. Approving marks a recommendation `approved`; the engine (`ncaabot run --paper`) re-checks it against fresh real market data and every risk rule before simulating the fill, and may still reject it. Streamlit's Deploy button is disabled: the app must never be published.
+
 ### Running continuously
 
 `ncaabot run` records real Kalshi prices (top of book every 5 min; order books from 96 h before tip, every 2 min near tip; deduplicated, with an hourly heartbeat), maps new markets, refreshes ESPN games every 2 h and D1 teams weekly. It only reads data. Stop it with Ctrl+C.
@@ -113,6 +125,7 @@ src/ncaabot/
   backtest/replay.py        chronological replay of the paper rules on historical quotes
   trading/                  fees, EV and model/market blend, fractional-Kelly sizing, risk checks
   paper/                    config, execution simulator, ledger + settlement, engine, status
+  dashboard/                Streamlit app: read-only queries, DB-only actions, pages
   cli.py                    `ncaabot` command
 config/team_aliases.csv     hand-reviewed Kalshi-name -> ESPN team aliases
 config/model_params.json    rating parameters (tuned on train seasons only)
@@ -120,7 +133,8 @@ config/trading.json         paper-trading limits and simulator assumptions (awai
 alembic/                    database migrations
 scripts/                    check_marketdata.py, run_engine.ps1
 tests/                      safety, client, database, providers, mapping, recorder,
-                            models (incl. no-look-ahead checks), predictions, Kalshi backtest, paper trading (+ opt-in live)
+                            models (incl. no-look-ahead checks), predictions, Kalshi backtest, paper trading,
+                            dashboard (+ opt-in live)
 docs/                       spec, plan, dev log, architecture
 ```
 
@@ -129,6 +143,7 @@ docs/                       spec, plan, dev log, architecture
 - `KalshiPublicClient` has only `get_*` / `iter_*` read methods.
 - Every request passes through `GuardedTransport`, which rejects: non-GET methods, non-HTTPS, hosts other than Kalshi's production API host, paths outside the public market-data allow-list, account and trading path segments (`portfolio`, `orders`, ...), auth headers, and request bodies. This also applies if the underlying `httpx` client is used directly.
 - The paper engine reaches Kalshi only through `KalshiPublicClient`; `paper/`, `trading/` and `backtest/` import no HTTP or socket library (tested).
+- The dashboard imports neither the Kalshi client nor the paper engine nor any HTTP library, listens on 127.0.0.1 only and has no Deploy button (tested).
 - `tests/test_safety.py` covers all of the above. It also statically scans the source tree for signing, credential and order code, and checks dependencies for crypto/exchange SDKs.
 
 ## Data sources and attribution

@@ -51,7 +51,14 @@ class TradingConfig:
         return {k: (str(v) if isinstance(v, Decimal) else v) for k, v in asdict(self).items()}
 
 
-def load_config(path: Path = CONFIG_FILE) -> TradingConfig:
+def config_path() -> Path:
+    from ncaabot.config import get_settings
+
+    return get_settings().trading_config
+
+
+def load_config(path: Path | None = None) -> TradingConfig:
+    path = path or config_path()
     if not path.exists():
         return TradingConfig()
     raw = json.loads(path.read_text(encoding="utf-8"))

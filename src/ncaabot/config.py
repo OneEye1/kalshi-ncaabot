@@ -27,6 +27,7 @@ class Settings(BaseSettings):
 
     db_url: str = f"sqlite:///{(PROJECT_ROOT / 'data' / 'ncaabot.db').as_posix()}"
     data_dir: Path = PROJECT_ROOT / "data"
+    trading_config: Path = PROJECT_ROOT / "config" / "trading.json"  # paper-trading limits
 
     kalshi_base_url: str = "https://external-api.kalshi.com/trade-api/v2"
     kalshi_max_rps: float = Field(default=8.0, gt=0, le=20)

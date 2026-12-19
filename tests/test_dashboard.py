@@ -1,0 +1,296 @@
+"""Dashboard: actions (DB-only), the approval hand-off to the engine, config editing,
+read-only queries and every page rendered with Streamlit's AppTest. Offline."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+import httpx
+import pytest
+from sqlalchemy import func, select
+
+from ncaabot.backtest.replay import save_result
+from ncaabot.config import get_settings
+from ncaabot.dashboard import actions, queries
+from ncaabot.db.models import JobRun, KalshiMarket, MarketSnapshot, PaperFill, PaperOrder
+from ncaabot.db.session import session_scope
+from ncaabot.paper import ledger
+from ncaabot.paper.config import TradingConfig, load_config
+from ncaabot.paper.engine import PaperEngine
+from paper_fixtures import HOME_T, D, _fill, cfg_for_tests
+
+# --------------------------------------------------------------------------- approvals
+
+
+def _pending(paper) -> tuple[PaperEngine, int]:
+    pe = paper()
+    out = pe.cycle()
+    return pe, out["orders"][0]["order_id"]
+
+
+def test_dashboard_approval_is_booked_by_engine_after_recheck(engine, paper) -> None:
+    pe, oid = _pending(paper)
+    with session_scope(engine) as s:
+        assert actions.approve(s, oid, datetime.now(UTC)).status == "approved"
+    with session_scope(engine) as s:  # nothing booked by the dashboard itself
+        assert s.scalar(select(func.count()).select_from(PaperFill)) == 0
+    assert pe.process_approved() == {str(oid): "filled"}
+    with session_scope(engine) as s:
+        assert s.get(PaperOrder, oid).status == "filled"
+        assert ledger.reconcile(s, TradingConfig()) == []
+
+
+def test_approved_order_failing_recheck_is_rejected(engine, paper, kalshi) -> None:
+    pe, oid = _pending(paper)
+    with session_scope(engine) as s:
+        actions.approve(s, oid, datetime.now(UTC))
+    kalshi.books[HOME_T] = ([["0.66", "100"]], [["0.32", "100"]])
+    assert pe.process_approved() == {str(oid): "rejected"}
+
+
+def test_approved_order_survives_network_failure(engine, paper, kalshi) -> None:
+    pe, oid = _pending(paper)
+    with session_scope(engine) as s:
+        actions.approve(s, oid, datetime.now(UTC))
+    orig = kalshi.__class__.__call__
+    kalshi.__class__.__call__ = lambda self, req: httpx.Response(503)
+    try:
+        out = pe.process_approved()
+    finally:
+        kalshi.__class__.__call__ = orig
+    assert out[str(oid)].startswith("error")
+    with session_scope(engine) as s:
+        assert s.get(PaperOrder, oid).status == "approved"  # retried on the next tick
+        assert s.scalar(select(func.count()).select_from(PaperFill)) == 0
+
+
+def test_approve_refused_when_paused_expired_or_not_pending(engine, paper) -> None:
+    _, oid = _pending(paper)
+    with session_scope(engine) as s:
+        actions.pause(s)
+    with session_scope(engine) as s, pytest.raises(actions.ActionError):
+        actions.approve(s, oid, datetime.now(UTC))
+    with session_scope(engine) as s:
+        actions.resume(s)
+    with session_scope(engine) as s, pytest.raises(actions.ActionError):
+        actions.approve(s, oid, datetime.now(UTC) + timedelta(hours=1))  # past expiry
+    with session_scope(engine) as s:
+        assert s.get(PaperOrder, oid).status == "expired"
+    with session_scope(engine) as s, pytest.raises(actions.ActionError):
+        actions.approve(s, oid, datetime.now(UTC))
+
+
+def test_emergency_stop_cancels_and_blocks(engine, paper) -> None:
+    pe, oid = _pending(paper)
+    with session_scope(engine) as s:
+        actions.approve(s, oid, datetime.now(UTC))
+    with session_scope(engine) as s:
+        assert actions.emergency_stop(s) == 1
+    with session_scope(engine) as s:
+        assert s.get(PaperOrder, oid).status == "cancelled"
+    assert pe.process_approved() == {"blocked": "emergency_stop"}
+    out = pe.cycle()
+    assert out["blocked"] == "emergency_stop" and out["orders"] == []
+    with session_scope(engine) as s:
+        actions.resume(s)
+        assert not ledger.controls(s).emergency_stop
+
+
+def test_mode_and_halt_controls(engine) -> None:
+    with session_scope(engine) as s:
+        actions.set_mode(s, "auto")
+        ledger.controls(s).halted = True
+    with session_scope(engine) as s:
+        assert ledger.controls(s).mode == "auto"
+        actions.resume(s)
+        assert ledger.controls(s).halted  # resume does not clear a drawdown halt
+        actions.clear_halt(s)
+        assert not ledger.controls(s).halted
+        with pytest.raises(actions.ActionError):
+            actions.set_mode(s, "yolo")
+
+
+def test_engine_rereads_config_every_cycle(engine, kalshi, make_client) -> None:
+    current = {"cfg": cfg_for_tests()}
+    pe = PaperEngine(engine, make_client(kalshi), current["cfg"], sleep=lambda _: None,
+                     cfg_loader=lambda: current["cfg"])  # fmt: skip
+    current["cfg"] = cfg_for_tests(min_ev=Decimal("0.50"))
+    out = pe.cycle()
+    assert out["orders"] == [] and out["skipped"].get("ev_below_min") == 1
+
+
+# --------------------------------------------------------------------------- config
+
+
+def test_save_config_validates_and_keeps_note(tmp_path) -> None:
+    path = tmp_path / "trading.json"
+    path.write_text(json.dumps({"_note": "keep me", **TradingConfig().to_dict()}), "utf-8")
+    cfg = actions.save_config({"min_ev": "0.05", "approved": True}, path)
+    assert cfg.min_ev == D("0.05") and cfg.approved
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["_note"] == "keep me" and stored["min_ev"] == "0.05"
+    before = path.read_text(encoding="utf-8")
+    for bad in ({"kelly_fraction": "1.5"}, {"cutoff_before_tip_min": 5}, {"max_leverage": 2},
+                {"model_weight": {"mbb": 2.0, "wbb": 0}}):  # fmt: skip
+        with pytest.raises(ValueError):
+            actions.save_config(bad, path)
+        assert path.read_text(encoding="utf-8") == before
+    assert not (tmp_path / "trading.json.tmp").exists()
+
+
+# --------------------------------------------------------------------------- queries
+
+
+def _settled_trade(engine) -> None:
+    _fill(engine, HOME_T, n="10", price="0.40", fee="0.17")
+    with session_scope(engine) as s:
+        m = s.get(KalshiMarket, HOME_T)
+        m.status, m.result = "finalized", "yes"
+        ledger.settle_positions(s, datetime.now(UTC))
+        ledger.mark_equity(s, datetime.now(UTC))
+
+
+def test_queries_portfolio_orders_performance(engine, now) -> None:
+    _settled_trade(engine)
+    with session_scope(engine) as s:
+        p = queries.portfolio(s, TradingConfig(), now)
+        assert p["equity"] == D("83.54") - D("4.17") + D("10")
+        assert p["realized_pnl"] == D("5.83") and p["fees_paid"] == D("0.17")
+        n_eq = s.scalar(select(func.count()).select_from(ledger.PaperEquity))
+        queries.portfolio(s, TradingConfig(), now)  # read-only: no new equity rows
+        assert s.scalar(select(func.count()).select_from(ledger.PaperEquity)) == n_eq
+        df = queries.orders(s)
+        assert df.iloc[0].pnl == pytest.approx(5.83) and df.iloc[0].game == "T2 @ T1"
+        perf = queries.performance(s)
+        assert perf["all"]["trades"] == 1 and perf["all"]["win_rate"] == 1.0
+        assert perf["by_sport"]["mbb"]["pnl"] == pytest.approx(5.83)
+        assert queries.open_positions(s, now).empty
+
+
+def test_queries_open_position_and_order_detail(engine, paper) -> None:
+    from paper_fixtures import _set_mode
+
+    _set_mode(engine, "auto")
+    out = paper().cycle()
+    oid = out["orders"][0]["order_id"]
+    with session_scope(engine) as s:
+        pos = queries.open_positions(s, datetime.now(UTC))
+        assert pos.iloc[0].contracts == 7 and pos.iloc[0].yes_bid == pytest.approx(0.55)
+        d = queries.order_detail(s, oid)
+        assert d["prediction"].p_home == 0.70 and len(d["fills"]) == 1
+        assert len(d["snapshots"]) == 2  # decision book + latency re-check book
+        book = queries.book_table(next(iter(d["snapshots"].values())))
+        assert list(book.side) == ["YES ask", "YES ask", "YES bid"]
+        assert book.price.tolist() == pytest.approx([0.60, 0.57, 0.55])
+        assert queries.order_detail(s, 999) is None
+
+
+def test_predictions_board_shows_model_and_real_quote(engine, now) -> None:
+    with session_scope(engine) as s:
+        s.add(MarketSnapshot(ticker=HOME_T, captured_at=now - timedelta(minutes=1),
+                             source="orderbook", yes_bid=D("0.55"), yes_ask=D("0.57")))  # fmt: skip
+    with session_scope(engine) as s:
+        b = queries.predictions_board(s, now, hours=24)
+    r = b.iloc[0]
+    assert r.model_p_home == 0.70 and r.kalshi_mid == pytest.approx(0.56)
+    assert r.model_minus_mid == pytest.approx(0.14) and r.markets_mapped == 2
+
+
+def test_backtest_sources(tmp_path) -> None:
+    m = tmp_path / "models" / "mbb"
+    (m / "20260101T000000Z").mkdir(parents=True)
+    (m / "current.json").write_text(json.dumps({"version": "20260101T000000Z"}), "utf-8")
+    (m / "20260101T000000Z" / "manifest.json").write_text(
+        json.dumps({"model": "full_gbm", "report": {"kalshi": {}}}), "utf-8"
+    )
+    assert queries.model_reports(tmp_path / "models")["mbb"]["model"] == "full_gbm"
+    save_result({"sport": "mbb", "model": "x", "summary": {"model_weight": 1.0}, "skipped": {}},
+                tmp_path / "bt")  # fmt: skip
+    reps = queries.saved_replays(tmp_path / "bt")
+    assert len(reps) == 1 and reps[0]["file"].startswith("replay_mbb_w1p0_")
+    assert queries.saved_replays(tmp_path / "missing") == []
+
+
+# --------------------------------------------------------------------------- pages (AppTest)
+
+PAGES = ["page_portfolio", "page_opportunities", "page_history", "page_predictions",
+         "page_performance", "page_controls", "page_system"]  # fmt: skip
+
+
+def _run_page(name: str) -> None:
+    from ncaabot.dashboard import pages
+
+    pages.sidebar(pages.load_config())
+    getattr(pages, name)()
+
+
+@pytest.fixture
+def dash_env(engine, tmp_path, monkeypatch):
+    """Point the dashboard at the temp database, data dir and trading config."""
+    cfg = tmp_path / "trading.json"
+    cfg.write_text(json.dumps(TradingConfig().to_dict()), encoding="utf-8")
+    monkeypatch.setenv("NCAABOT_DB_URL", str(engine.url))
+    monkeypatch.setenv("NCAABOT_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("NCAABOT_TRADING_CONFIG", str(cfg))
+    get_settings.cache_clear()
+    yield cfg
+    get_settings.cache_clear()
+
+
+def _app(name: str):
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_function(_run_page, args=(name,), default_timeout=30)
+    return at.run()
+
+
+@pytest.mark.parametrize("name", PAGES)
+def test_pages_render_empty_and_populated(engine, paper, dash_env, name) -> None:
+    at = _app(name)
+    assert not at.exception, at.exception
+    assert any("SIMULATED" in e.value for e in at.sidebar.error)
+    _settled_trade(engine)
+    paper().cycle()  # adds a pending recommendation, a cycle summary, snapshots
+    at = _app(name)
+    assert not at.exception, at.exception
+
+
+def test_page_approve_button_queues_order(engine, paper, dash_env) -> None:
+    _, oid = _pending(paper)
+    at = _app("page_opportunities")
+    at.button(key=f"ap{oid}").click().run()
+    assert not at.exception
+    with session_scope(engine) as s:
+        assert s.get(PaperOrder, oid).status == "approved"
+
+
+def test_page_emergency_stop_needs_confirmation(engine, paper, dash_env) -> None:
+    _, oid = _pending(paper)
+    at = _app("page_controls")
+    stop = next(b for b in at.button if b.label == "EMERGENCY STOP")
+    assert stop.disabled
+    at.checkbox[0].check().run()
+    next(b for b in at.button if b.label == "EMERGENCY STOP").click().run()
+    with session_scope(engine) as s:
+        assert ledger.controls(s).emergency_stop
+        assert s.get(PaperOrder, oid).status == "cancelled"
+
+
+def test_page_settings_form_saves_to_configured_file(dash_env) -> None:
+    at = _app("page_controls")
+    approve_box = next(c for c in at.checkbox if "approve these limits" in c.label)
+    approve_box.check()
+    next(b for b in at.button if b.label == "Save settings").click().run()
+    assert not at.exception
+    assert load_config(dash_env).approved
+    assert json.loads(dash_env.read_text(encoding="utf-8"))["approved"] is True
+
+
+def test_last_cycle_is_shown(engine, paper, dash_env) -> None:
+    paper().cycle()
+    with session_scope(engine) as s:
+        assert s.scalar(select(func.count()).select_from(JobRun)) >= 1
+    at = _app("page_opportunities")
+    assert any("games considered" in c.value for c in at.caption)
