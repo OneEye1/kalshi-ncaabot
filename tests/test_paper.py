@@ -373,10 +373,37 @@ def test_replay_uses_rules_and_settles() -> None:
     assert replay(q, p, TradingConfig(), model_weight=0.0).summary["trades"] == 0
 
 
-def test_shipped_config_is_valid_and_not_marked_approved(tmp_path) -> None:
+# Decision 8 as approved by the owner on 2026-12-19. Changing a limit or model_weight
+# needs the owner's say-so: update this test only together with that approval.
+APPROVED_LIMITS = {
+    "starting_balance": D("83.54"),
+    "model_weight": {"mbb": 0.0, "wbb": 0.0},
+    "min_ev": D("0.03"),
+    "min_edge": D("0.03"),
+    "min_liquidity": D("10"),
+    "max_spread": D("0.05"),
+    "kelly_fraction": D("0.25"),
+    "max_position_frac": D("0.05"),
+    "max_exposure_frac": D("0.30"),
+    "min_cash_reserve_frac": D("0.50"),
+    "daily_loss_stop_frac": D("0.08"),
+    "max_drawdown_frac": D("0.25"),
+    "contract_step": D("1"),
+    "fill_fraction": D("0.5"),
+    "max_snapshot_age_s": 60.0,
+    "latency_s": 2.0,
+    "cutoff_before_tip_min": 15.0,
+    "max_tip_disagreement_min": 30.0,
+    "lookahead_h": 24.0,
+    "max_prediction_age_h": 24.0,
+    "approval_ttl_min": 30.0,
+}
+
+
+def test_shipped_config_is_the_approved_one(tmp_path) -> None:
     cfg = load_config()
-    assert cfg.starting_balance == D("83.54") and not cfg.approved
-    assert cfg.model_weight == {"mbb": 0.0, "wbb": 0.0}
+    assert cfg.approved
+    assert {k: getattr(cfg, k) for k in APPROVED_LIMITS} == APPROVED_LIMITS
     bad = tmp_path / "t.json"
     bad.write_text(json.dumps({"max_leverage": 3}), encoding="utf-8")
     with pytest.raises(ValueError):
