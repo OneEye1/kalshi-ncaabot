@@ -177,7 +177,7 @@ def test_queries_open_position_and_order_detail(engine, paper) -> None:
     oid = out["orders"][0]["order_id"]
     with session_scope(engine) as s:
         pos = queries.open_positions(s, datetime.now(UTC))
-        assert pos.iloc[0].contracts == 7 and pos.iloc[0].yes_bid == pytest.approx(0.55)
+        assert pos.iloc[0].contracts == 6 and pos.iloc[0].yes_bid == pytest.approx(0.55)
         d = queries.order_detail(s, oid)
         assert d["prediction"].p_home == 0.70 and len(d["fills"]) == 1
         assert len(d["snapshots"]) == 2  # decision book + latency re-check book

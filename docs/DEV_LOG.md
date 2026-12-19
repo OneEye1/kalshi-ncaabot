@@ -224,3 +224,52 @@ The women's 0.5 row is one post-hoc weight on a noisy sample (+0.9¢/contract), 
 **Open**
 - Decision 8 is still pending. It can now be approved on the Controls page.
 - Phase 7: end-to-end tests, simulator realism checks against recorded books, restart/recovery.
+
+## 2026-12-19 — Phase 7: integration and testing
+
+**End-to-end** (`tests/test_integration.py`): the real recorder, mapper, paper engine, dashboard actions and queries against one fake Kalshi exchange, through the real guarded client.
+- One game's full life:
+  - series fees, listing, Kalshi-to-ESPN mapping from the rules text, recorded books;
+  - model estimate, auto fill, restart (no duplicate trade);
+  - Kalshi settles, the recorder refreshes the market, paper settlement.
+  - Ledger reconciled at every step; only GETs to `/series`, `/markets`, `/events`.
+- Manual approval from the dashboard, with the engine restarted before it books the order.
+- Exchange outage: nothing recorded, recovery on the next cycle.
+- Crash after the fill was written: the whole game is rolled back (no order, no fill, cash unchanged), and the next cycle trades normally.
+- Tampered ledger: trading halts.
+- The raw httpx client inside `KalshiPublicClient` refuses POST, PUT and DELETE requests and any `portfolio` path.
+
+**Stress** (`tests/test_stress.py`): 4 seeds × 6 rounds × 10 random games.
+- Random edges and multi-level books; one game in six is already inside the 15 min cutoff.
+- Random settlements between rounds, and a restart every round.
+- Every simulated fill is checked against the per-game, exposure and cash-reserve caps, the limit price, min EV and the cutoff, using the equity the engine recorded when it decided. Also checked: one position per game, reconciliation, and no trades after a drawdown halt.
+
+**Bugs found and fixed**
+- **Caps could be exceeded by fills that walk the book.** Sizing divided the budget by the best ask, but fills can walk up to the limit price and per-level fees are rounded up. The stress test reproduced it: a $4.02 position against a $3.96 cap.
+  - Hard caps now size at the worst cost: limit price plus `max_taker_fee_per_contract` over [ask, limit]. A test proves that bound for every level size.
+  - Kelly still uses the expected cost. Each decision records the worst unit cost, equity, cash and open cost.
+  - Typical size at the default limits drops from 7 to 6 contracts.
+- **An error while simulating a fill aborted the whole cycle.** For example, a failed latency re-check fetch. The cycle's job row also stayed "running".
+  - Each game is now one isolated transaction; any error records nothing for that game and the cycle continues.
+  - Cycle job rows end as `ok` or `error`.
+- **The engine now halts itself if the ledger stops reconciling.** Reconciliation also flags orders left in transient statuses, and orders that have fills but no filled status.
+- **`ProviderHttp` (ESPN/sportsdataverse) refuses any Kalshi host**, so Kalshi is reachable only through the guarded client.
+
+**Verification that no trading path exists** (`tests/test_safety.py`)
+- AST scan of every module: network-capable imports exist only in four allow-listed modules (guard, Kalshi client, provider helper, CLI dashboard launcher). No dynamic imports.
+- The guard's actual allow-list objects: GET only, Kalshi production hosts only (no demo), and no allowed path contains an account or trading segment.
+- The installed environment, including transitive dependencies, contains no Kalshi/ccxt SDK and no crypto library.
+
+**Simulator realism** (`ncaabot paper realism`, [SIM_REALISM.md](SIM_REALISM.md)): computed from 1,267 real pregame books (957 markets, one evening of recording).
+- Within 24 h of tip, spreads are within the 5¢ limit 99.8% of the time (median 1–2¢).
+- Median size at the best ask is in the hundreds to thousands of contracts. At 50% fill fraction, a 10-contract order fills entirely at the best ask in 76% of 3–24 h books and in every book under 3 h (small sample).
+- So the paper ledger's 6–10 contract orders are far below displayed depth. The replay's "full size at the ask" assumption looks benign for size; the price gap between candles and books is still unmeasured.
+- Price movement and candle-vs-book comparison need more recording: 0 consecutive-book pairs and 0 candle pairs so far. The report says so instead of guessing.
+
+**CI**: `.github/workflows/ci.yml` runs on Ubuntu with Python 3.12, read-only permissions and no secrets: lint, `alembic upgrade head` + `alembic check`, and the offline tests. The same steps were verified from a clean copy of the repository with no `data/`.
+
+Tests: 220 offline (20 new).
+
+**Open, for Phase 8**
+- Keep `ncaabot run --paper` running to grow the recorded books. Then re-run the realism report (price movement, candle vs book) and `backfill-kalshi` for settled markets.
+- Decision 8 is still pending. The shipped `model_weight` 0 means no paper trades until a strategy shows out-of-sample edge.

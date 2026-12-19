@@ -188,12 +188,12 @@ def test_auto_cycle_fills_from_real_book_and_reconciles(engine, paper, kalshi) -
     out = paper().cycle()
     assert len(out["orders"]) == 1, out
     o = out["orders"][0]
-    assert o["ticker"] == HOME_T and o["status"] == "filled" and o["contracts"] == "7"
+    assert o["ticker"] == HOME_T and o["status"] == "filled" and o["contracts"] == "6"
     with session_scope(engine) as s:
         f = s.scalars(select(PaperFill)).one()
-        assert f.contracts == D(7) and f.cost == D("3.99") and f.fee == D("0.13")
+        assert f.contracts == D(6) and f.cost == D("3.42") and f.fee == D("0.11")
         assert f.snapshot_id is not None and f.recheck_snapshot_id is not None
-        assert ledger.cash(s) == D("83.54") - D("3.99") - D("0.13")
+        assert ledger.cash(s) == D("83.54") - D("3.42") - D("0.11")
         order = s.get(PaperOrder, o["order_id"])
         assert order.decision["sizing"]["binding"] == "max_position"
         assert order.model_version == "mbb/test" and order.prediction_id is not None
@@ -381,3 +381,24 @@ def test_shipped_config_is_valid_and_not_marked_approved(tmp_path) -> None:
     bad.write_text(json.dumps({"max_leverage": 3}), encoding="utf-8")
     with pytest.raises(ValueError):
         load_config(bad)
+
+
+def test_fee_bound_covers_every_level_in_range() -> None:
+    from ncaabot.trading.fees import max_taker_fee_per_contract, taker_fee
+
+    for lo, hi in [("0.30", "0.45"), ("0.45", "0.60"), ("0.57", "0.65"), ("0.90", "0.97")]:
+        bound = max_taker_fee_per_contract(D(lo), D(hi), *FEE)
+        p = D(lo)
+        while p <= D(hi):
+            for n in (1, 3, 7, 40):
+                assert taker_fee(p, D(n), *FEE) <= bound * n, (p, n)
+            p += D("0.01")
+
+
+def test_caps_use_worst_case_cost_and_kelly_the_expected_cost() -> None:
+    s = size_position(_sz(unit_cost=D("0.59"), worst_unit_cost=D("0.67")))
+    assert s.binding == "max_position" and s.contracts == D(6)  # floor(4.177 / 0.67)
+    assert 6 * D("0.67") <= D("0.05") * D("83.54")
+    s = size_position(_sz(unit_cost=D("0.59"), worst_unit_cost=D("0.67"), max_position_frac=D("1")))
+    assert s.binding == "kelly" and s.contracts == D(9)  # floor(5.60 / 0.59)
+    assert size_position(_sz(unit_cost=D("0.59"), worst_unit_cost=D("0.58"))).contracts == 0
