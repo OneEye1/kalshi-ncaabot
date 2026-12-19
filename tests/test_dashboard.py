@@ -215,15 +215,17 @@ def test_backtest_sources(tmp_path) -> None:
 
 # --------------------------------------------------------------------------- pages (AppTest)
 
-PAGES = ["page_portfolio", "page_opportunities", "page_history", "page_predictions",
-         "page_performance", "page_controls", "page_system"]  # fmt: skip
+PAGES = ["page_overview", "page_games", "page_portfolio", "page_model_performance",
+         "page_history", "page_risk", "page_research", "page_glossary",
+         "page_presentation"]  # fmt: skip
 
 
 def _run_page(name: str) -> None:
-    from ncaabot.dashboard import pages
+    from ncaabot.dashboard import navigation
 
-    pages.sidebar(pages.load_config())
-    getattr(pages, name)()
+    navigation.sidebar()
+    navigation.header()
+    getattr(navigation, name)()
 
 
 @pytest.fixture
@@ -259,7 +261,9 @@ def test_pages_render_empty_and_populated(engine, paper, dash_env, name) -> None
 
 def test_page_approve_button_queues_order(engine, paper, dash_env) -> None:
     _, oid = _pending(paper)
-    at = _app("page_opportunities")
+    at = _app("page_games")
+    assert at.button(key=f"ap{oid}").disabled  # needs confirmation
+    at.checkbox(key=f"ok{oid}").check().run()
     at.button(key=f"ap{oid}").click().run()
     assert not at.exception
     with session_scope(engine) as s:
@@ -268,7 +272,7 @@ def test_page_approve_button_queues_order(engine, paper, dash_env) -> None:
 
 def test_page_emergency_stop_needs_confirmation(engine, paper, dash_env) -> None:
     _, oid = _pending(paper)
-    at = _app("page_controls")
+    at = _app("page_risk")
     stop = next(b for b in at.button if b.label == "EMERGENCY STOP")
     assert stop.disabled
     at.checkbox[0].check().run()
@@ -279,7 +283,7 @@ def test_page_emergency_stop_needs_confirmation(engine, paper, dash_env) -> None
 
 
 def test_page_settings_form_saves_to_configured_file(dash_env) -> None:
-    at = _app("page_controls")
+    at = _app("page_risk")
     approve_box = next(c for c in at.checkbox if "approve these limits" in c.label)
     approve_box.check()
     next(b for b in at.button if b.label == "Save settings").click().run()
@@ -292,5 +296,80 @@ def test_last_cycle_is_shown(engine, paper, dash_env) -> None:
     paper().cycle()
     with session_scope(engine) as s:
         assert s.scalar(select(func.count()).select_from(JobRun)) >= 1
-    at = _app("page_opportunities")
+    at = _app("page_games")
     assert any("games considered" in c.value for c in at.caption)
+
+
+@pytest.mark.parametrize("step", range(7))
+def test_presentation_steps_render(engine, paper, dash_env, step) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    _settled_trade(engine)
+    at = AppTest.from_function(_run_page, args=("page_presentation",), default_timeout=30)
+    at.session_state["step"] = step
+    at.run()
+    assert not at.exception, at.exception
+
+
+def test_status_never_claims_running_without_a_recent_cycle(engine, paper, dash_env) -> None:
+    from ncaabot.dashboard import services
+
+    status = services.status(load_config())
+    assert status.state == "Engine not running" and status.market_data == "never"
+
+
+def test_explanations_and_glossary() -> None:
+    from ncaabot.dashboard.explanations import EXPLANATIONS
+    from ncaabot.dashboard.views.glossary import matches
+
+    assert all(e.title and e.what for e in EXPLANATIONS.values())
+    assert [e.title for e in matches("BRIER")] == ["Brier score"]
+    assert len(matches("")) == len(EXPLANATIONS)
+
+
+def test_table_search_and_paging() -> None:
+    import pandas as pd
+
+    from ncaabot.dashboard.components import page_of, search_rows
+
+    df = pd.DataFrame({"team": ["Duke", "UConn", "Iowa (W)"], "n": [1, 2, 3]})
+    assert search_rows(df, "uconn").n.tolist() == [2]
+    assert search_rows(df, "(w").n.tolist() == [3]  # literal, not a regex
+    shown, pages = page_of(df, 9, 2)
+    assert pages == 2 and shown.n.tolist() == [3]
+
+
+def test_opportunity_status_needs_an_engine_order() -> None:
+    from ncaabot.dashboard.analytics import opportunity_status
+
+    assert opportunity_status(True, 0.9, [0.1], None, []) == "Monitoring"
+    assert opportunity_status(True, 0.9, [0.1], "pending_approval", []) == "Potential opportunity"
+    assert opportunity_status(False, 0.9, [None], None, []) == "Market unavailable"
+    assert opportunity_status(True, None, [0.5], None, []) == "Insufficient information"
+    assert opportunity_status(True, 0.9, [0.5], "rejected", ["x"]) == "No qualifying opportunity"
+
+
+def test_trade_stats_do_not_invent_values() -> None:
+    import pandas as pd
+
+    from ncaabot.dashboard.analytics import trade_stats
+
+    empty = pd.DataFrame(columns=["status", "pnl", "total_cost", "hours_held"])
+    stats = trade_stats(empty)
+    assert stats["pnl"] is None and stats["roi"] is None and stats["profit_factor"] is None
+    df = pd.DataFrame(
+        {"status": ["settled"] * 2, "pnl": [3.0, -1.0], "total_cost": [5.0, 5.0],
+         "hours_held": [2.0, 4.0]}
+    )  # fmt: skip
+    stats = trade_stats(df)
+    assert stats["profit_factor"] == 3.0 and stats["roi"] == 0.2
+
+
+def test_dashboard_import_never_loads_the_engine() -> None:
+    """Transitive check: no view may pull in the paper engine (which fetches books)."""
+    import subprocess
+    import sys
+
+    code = "import sys, ncaabot.dashboard.navigation; print('ncaabot.paper.engine' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False"

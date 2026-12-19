@@ -3,6 +3,6 @@
 Paper trading only: the dashboard never calls Kalshi or any other service.
 """
 
-from ncaabot.dashboard.pages import main
+from ncaabot.dashboard.navigation import main
 
 main()

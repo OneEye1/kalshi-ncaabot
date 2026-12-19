@@ -90,6 +90,8 @@ ncaabot dashboard                   # http://localhost:8501 (bound to 127.0.0.1 
 
 Pages: Portfolio, Opportunities (approve or reject recommendations), Trade history (full explanation of each paper order, including the real order book it used), Predictions (model vs latest real Kalshi quote), Performance (settled paper trades plus backtests), Controls (start, pause, emergency stop, manual/auto, risk limits and simulator assumptions), System (data freshness, jobs, ledger reconciliation). Every section is labelled as paper (simulated), real market data, model estimates or backtest.
 
+Seven sections (overview, games, portfolio, model performance, trade history, risk, research), a glossary and Advisor Presentation Mode. See [docs/DASHBOARD.md](docs/DASHBOARD.md).
+
 The dashboard never calls Kalshi or any other service. It reads the local database and writes only control rows and `config/trading.json`. Approving marks a recommendation `approved`; the engine (`ncaabot run --paper`) re-checks it against fresh real market data and every risk rule before simulating the fill, and may still reject it. Streamlit's Deploy button is disabled: the app must never be published.
 
 ### Running continuously
@@ -136,7 +138,7 @@ src/ncaabot/
   backtest/replay.py        chronological replay of the paper rules on historical quotes
   trading/                  fees, EV and model/market blend, fractional-Kelly sizing, risk checks
   paper/                    config, execution simulator, ledger + settlement, engine, status
-  dashboard/                Streamlit app: read-only queries, DB-only actions, pages
+  dashboard/                Streamlit app: read-only queries, DB-only actions, views
   cli.py                    `ncaabot` command
 config/team_aliases.csv     hand-reviewed Kalshi-name -> ESPN team aliases
 config/model_params.json    rating parameters (tuned on train seasons only)
