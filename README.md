@@ -17,7 +17,7 @@ See [docs/MASTER_PROMPT.md](docs/MASTER_PROMPT.md) for the full specification an
 | 5. Paper-trading infrastructure: simulator, ledger, EV, sizing, risk, settlement, replay backtest | ✅ Done (risk defaults awaiting approval) |
 | 6. Dashboard: Streamlit UI, analytics, manual approval, controls, emergency stop | ✅ Done |
 | 7. Integration and testing: end-to-end, stress, recovery, simulator realism, CI | ✅ Done |
-| 8. Live paper trading | Next |
+| 8. Live paper trading: shadow log of every evaluation, live model-vs-Kalshi report ([runbook](docs/LIVE_TRADING.md)) | 🟢 Running (season-long) |
 
 Details in [docs/DEV_LOG.md](docs/DEV_LOG.md).
 
@@ -75,6 +75,7 @@ ncaabot paper pause | resume | stop # stop = emergency stop; "resume clear-halt"
 ncaabot paper reconcile             # ledger consistency check
 ncaabot paper backtest both --weight 1.0   # replay the rules on unseen seasons' pregame quotes
 ncaabot paper realism --out docs/SIM_REALISM.md   # simulator assumptions vs recorded real books
+ncaabot paper live --out docs/LIVE_REPORT.md      # live: model vs Kalshi on settled games, shadow trades, CLV
 ncaabot run --paper                 # recorder + predictions every 2 h + a paper cycle every 10 min
 ```
 
@@ -95,12 +96,21 @@ The dashboard never calls Kalshi or any other service. It reads the local databa
 
 `ncaabot run` records real Kalshi prices (top of book every 5 min; order books from 96 h before tip, every 2 min near tip; deduplicated, with an hourly heartbeat), maps new markets, refreshes ESPN games every 2 h and D1 teams weekly. It only reads data. Stop it with Ctrl+C.
 
-To start it automatically at logon (optional), register a Windows scheduled task. Logs go to `data\logs\`.
+For live paper trading run `ncaabot run --paper`: it adds model predictions every 2 h and a paper cycle every 10 min, which also writes the shadow log (see [docs/LIVE_TRADING.md](docs/LIVE_TRADING.md)).
+
+To start it automatically at logon (optional), register a Windows scheduled task. It runs `scripts\run_engine.ps1`, which starts `ncaabot run --paper`. Logs go to `data\logs\`.
 
 ```powershell
+$u = "$env:USERDOMAIN\$env:USERNAME"   # your account only: no admin rights needed
 $a = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File C:\dev\kalshi-ncaabot\scripts\run_engine.ps1"
-Register-ScheduledTask -TaskName "ncaabot-engine" -Action $a -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Settings (New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5) -ExecutionTimeLimit 0)
+$p = New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited
+$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5) -ExecutionTimeLimit 0
+Register-ScheduledTask -TaskName "ncaabot-engine" -Action $a -Principal $p -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) -Settings $s
+Start-ScheduledTask -TaskName "ncaabot-engine"   # start now instead of at next logon
 ```
+
+Without the battery options Windows won't start the task on battery and stops it when the laptop is unplugged. Stop it with `Stop-ScheduledTask -TaskName ncaabot-engine`; remove it with `Unregister-ScheduledTask -TaskName ncaabot-engine`.
+
 
 To use PostgreSQL instead, set `NCAABOT_DB_URL` (e.g. `postgresql+psycopg://...`), install a driver (`pip install "psycopg[binary]"`), and run `alembic upgrade head`.
 

@@ -1,5 +1,5 @@
 {
-  "_note": "Proposed defaults from docs/PHASE1_PLAN.md sections 3 and 6 (decision 8), not yet approved. model_weight 0 = trade only where the market itself is mispriced, i.e. never: Phase 4 and the Phase 5 replay found no out-of-sample edge for the model. Set approved=true once reviewed.",
+  "_note": "Risk and simulator defaults from docs/PHASE1_PLAN.md sections 3 and 6 (decision 8), approved by the owner on 2026-12-19 without changes. model_weight 0 = trade only where the market itself is mispriced, i.e. never: Phase 4 and the Phase 5 replay found no out-of-sample edge for the model. Raising it follows the pre-registered rule in docs/LIVE_TRADING.md and needs the owner's say-so.",
   "starting_balance": "83.54",
   "model_weight": {
     "mbb": 0.0,
@@ -24,5 +24,5 @@
   "lookahead_h": 24.0,
   "max_prediction_age_h": 24.0,
   "approval_ttl_min": 30.0,
-  "approved": false
+  "approved": true
 }

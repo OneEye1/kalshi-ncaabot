@@ -34,6 +34,7 @@ from ncaabot.db.models import (
     ModelPrediction,
     PaperFill,
     PaperOrder,
+    ShadowEvaluation,
 )
 from ncaabot.db.repository import add_market_snapshot, add_orderbook_snapshot, upsert_market
 from ncaabot.db.session import session_scope
@@ -317,6 +318,12 @@ class PaperEngine:
             "other_side": {
                 c.ticker: {"ev": str(c.ev), "fails": c.fails} for _, c in cands if c is not best
             },
+            "sides": {
+                ("home" if lk_.yes_team_id == game.home_team_id else "away"): _side(c)
+                for lk_, c in cands
+            },
+            "p_home": pred.p_home,
+            "model_weight": float(self.cfg.model_weight.get(game.sport, 1.0)),
         }
         if fails:
             return decision, fails
@@ -464,14 +471,16 @@ class PaperEngine:
         paper order, all in one transaction: an error anywhere records nothing."""
         with session_scope(self.engine) as s:
             game = s.get(Game, gid)
-            if self.game_busy(s, gid):
-                reasons["one_position_per_game"] += 1
-                return None
+            # Games holding a position are still evaluated (for the shadow log); the risk
+            # check's one_position_per_game keeps them from being traded again.
             d, fails = self.evaluate_game(s, game, self.clock())
+            shadow = record_shadow(s, game, d, fails, self.clock()) if d else None
             if fails:
                 reasons.update(fails)
                 return None
             o = self._record_paper_order(s, game, d, mode, self.clock())
+            if shadow is not None:
+                shadow.order_id = o.id
             if mode == "auto":
                 self._execute(s, o, d["_candidate"], d["_fee"])
             return {
@@ -540,6 +549,82 @@ class PaperEngine:
             if o is None or o.status not in LIVE:
                 raise ValueError(f"order {order_id} is not awaiting approval")
             o.status, o.reason = "rejected", reason
+
+
+def _side(c: Candidate) -> dict[str, Any]:
+    return {
+        "ticker": c.ticker,
+        "bid": None if c.best_bid is None else str(c.best_bid),
+        "ask": None if c.best_ask is None else str(c.best_ask),
+        "ask_size": None if c.best_ask_size is None else str(c.best_ask_size),
+        "snapshot_id": c.snapshot_id,
+    }
+
+
+SHADOW_HEARTBEAT = timedelta(hours=1)
+
+
+def _shadow_sig(x: ShadowEvaluation) -> tuple:
+    return (
+        x.prediction_id,
+        x.home_bid,
+        x.home_ask,
+        x.home_ask_size,
+        x.away_bid,
+        x.away_ask,
+        x.away_ask_size,
+        tuple(sorted(x.fails)),
+    )
+
+
+def record_shadow(
+    s: Session, game: Game, d: dict, fails: list[str], now: datetime
+) -> ShadowEvaluation | None:
+    """Log what the engine saw for this game, unless nothing changed in the last hour."""
+    sides = d["sides"]
+    if set(sides) != {"home", "away"}:
+        return None
+    dec = lambda v: None if v is None else Decimal(v)  # noqa: E731
+    h, a = sides["home"], sides["away"]
+    row = ShadowEvaluation(
+        game_id=game.id,
+        sport=game.sport,
+        evaluated_at=now,
+        tip=game.start_time,
+        prediction_id=d["prediction_id"],
+        model_version=d["model_version"],
+        p_home=d["p_home"],
+        home_ticker=h["ticker"],
+        home_bid=dec(h["bid"]),
+        home_ask=dec(h["ask"]),
+        home_ask_size=dec(h["ask_size"]),
+        home_snapshot_id=h["snapshot_id"],
+        away_ticker=a["ticker"],
+        away_bid=dec(a["bid"]),
+        away_ask=dec(a["ask"]),
+        away_ask_size=dec(a["ask_size"]),
+        away_snapshot_id=a["snapshot_id"],
+        fee_type=d["fee"]["type"],
+        fee_multiplier=Decimal(d["fee"]["multiplier"]),
+        model_weight=d["model_weight"],
+        fails=list(fails),
+    )
+    last = s.scalars(
+        select(ShadowEvaluation)
+        .where(ShadowEvaluation.game_id == game.id)
+        .order_by(ShadowEvaluation.evaluated_at.desc(), ShadowEvaluation.id.desc())
+        .limit(1)
+    ).first()
+    if (
+        last is not None
+        and _shadow_sig(last) == _shadow_sig(row)
+        and now - last.evaluated_at < SHADOW_HEARTBEAT
+        and last.tip == row.tip
+    ):
+        return None
+    s.add(row)
+    s.flush()
+    return row
 
 
 def fills_for(s: Session, order_id: int) -> list[PaperFill]:
