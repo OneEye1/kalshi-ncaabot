@@ -315,3 +315,8 @@ Tests: 225 offline (5 new: shadow logging, dedupe/heartbeat/tip change, order li
 - restarts up to 3 times.
 
 Fixed while starting it: `run_engine.ps1` exited immediately with code 1. Windows PowerShell 5.1 turns a native program's stderr into errors under `ErrorActionPreference=Stop` when redirected with `*>>`, so the engine's first log line aborted the script. `cmd` now does the redirection. First scheduled cycle: 153 games, no errors, shadow log 153 → 256 rows.
+
+**2026-12-19: owner approvals** (before any live game was scored):
+- Decision 8, the risk and simulator defaults, approved as proposed. `config/trading.json` now has `approved: true`; no value changed.
+- The pre-registered rule for proposing `model_weight > 0` (docs/LIVE_TRADING.md) is approved and fixed for the season.
+- `model_weight` stays 0 for both sports, so the engine still records no paper trades; the shadow log keeps scoring the model.

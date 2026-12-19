@@ -197,7 +197,7 @@ kalshi-ncaabot/
 | 5 | Project location (move out of OneDrive?) | ✅ Moved to `C:\dev\kalshi-ncaabot` |
 | 6 | The Odds API free key in `.env` | Optional, needed by Phase 3 |
 | 7 | CollegeBasketballData free key | Optional |
-| 8 | Risk and simulator defaults (§3, §6) | ⏳ Approve or adjust |
+| 8 | Risk and simulator defaults (§3, §6) | ✅ Approved as proposed (2026-12-19) |
 | — | Kalshi demo key | **No longer needed** |
 | — | Oddpool key | **Not used by the bot** |
 

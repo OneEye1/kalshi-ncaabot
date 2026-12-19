@@ -45,7 +45,7 @@ class TradingConfig:
     lookahead_h: float = 24.0
     max_prediction_age_h: float = 24.0
     approval_ttl_min: float = 30.0
-    approved: bool = False  # PHASE1_PLAN decision 8: defaults not yet approved by the owner
+    approved: bool = False  # PHASE1_PLAN decision 8 (approved 2026-12-19 in config/trading.json)
 
     def to_dict(self) -> dict[str, Any]:
         return {k: (str(v) if isinstance(v, Decimal) else v) for k, v in asdict(self).items()}

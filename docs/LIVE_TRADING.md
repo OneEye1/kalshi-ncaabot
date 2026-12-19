@@ -41,9 +41,9 @@ Check these daily:
 - **Shadow trades:** one contract bought at the real best ask plus the taker fee, wherever the pure model's EV clears the threshold. The same spread and size filters as the engine apply. Results are shown per sport at EV thresholds 0, 2, 3, 5 and 8¢.
 - **Closing-line value (CLV):** the last recorded pregame mid of the market bought, minus the price paid. With few games it is less noisy than P&L. Positive CLV means the market moved toward the model.
 
-## When would the model earn a non-zero weight? (proposal: needs the owner's approval)
+## When would the model earn a non-zero weight? (pre-registered; approved by the owner on 2026-12-19)
 
-This rule is fixed *before* looking at live results, so it cannot be fitted to them. For a given sport, propose `model_weight > 0` only if **all** of these hold:
+This rule was fixed and approved *before* any live game was scored, so it cannot be fitted to the results. Don't change it mid-season. For a given sport, propose `model_weight > 0` only if **all** of these hold:
 
 1. At least 300 scored games for that sport.
 2. Model minus Kalshi log loss is below 0, with the 95% CI entirely below 0.
