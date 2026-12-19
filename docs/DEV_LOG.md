@@ -24,3 +24,55 @@
 - How far back NCAA market history goes (first season of `KXNCAAMBGAME` / `KXNCAAWBGAME`).
 - Continuous snapshot recording job (scheduler), with game↔market mapping and team aliases.
 - ESPN schedule provider and tip-off cross-check.
+
+## 2026-12-18 — Phase 3: data infrastructure
+
+**Built**
+- `ncaabot` CLI (`teams`, `backfill-games`, `update-games`, `backfill-kalshi`, `map`, `record`, `run`, `status`).
+- Schema migration `0002`: `teams`, `team_aliases`, `games` (key `"{sport}:{espn_game_id}"`), `team_game_stats`, `market_game_links`, `kalshi_candles`, `kalshi_backfill_state`, `job_runs`.
+- Providers behind a common record format (`data/schemas.py`):
+  - ESPN public JSON (`providers/espn.py`): D1 teams, daily scoreboards, per-game summaries.
+  - sportsdataverse season Parquet files (`providers/sdv.py`, CC-BY-4.0) for history.
+  - Both are GET-only, with allow-listed hosts and retries. Raw responses and files are archived under `data/raw/`.
+- Validation (`data/validation.py`): no repair. A game failing a hard check (tied or missing final score, same team twice) is not stored. A box score is dropped (game kept) if its points ≠ 2·FGM+3PM+FTM, made > attempted, or its teams don't match the game.
+- Kalshi↔ESPN mapping (`data/team_mapping.py`):
+  - Exact pass (normalised names, ESPN abbreviations, learned or curated aliases, Kalshi team UUID).
+  - Fuzzy pass only within ±6 h of the estimated tip and only with a clear margin.
+  - Duplicate-game tie-break for postponed or replayed games.
+  - UUID-consistency and both-markets-agree checks.
+  - Hand-reviewed aliases in `config/team_aliases.csv`.
+- Price recorder (`marketdata/recorder.py`):
+  - Top of book for all open markets every 5 min.
+  - Order books (depth 25) from 96 h before tip, every 60 → 15 → 5 → 2 min as tip approaches.
+  - Snapshots are stored only when changed, plus an hourly heartbeat.
+  - Settlement refresh hourly. One `job_runs` row per listing cycle.
+  - `ncaabot run` adds ESPN updates every 2 h. ESPN failures never stop price recording.
+- Kalshi history backfill (`marketdata/history.py`): all settled NCAA markets plus hourly yes_bid/yes_ask candles. Resumable.
+- Tests: 121 offline (36 new) plus 5 live. Ruff is clean.
+
+**Data loaded**
+- Teams: 365 men's and 363 women's D1 (ESPN `groups=50`), plus non-D1 opponents seen in games.
+- Games: men's 2008–2027 (117,393 games), women's 2010–2027 (99,688). 358,918 team box rows.
+  - Men's box coverage is 98.4–99.9% of completed games per season.
+  - Women's coverage is thin before 2017 (13–33%) and 93–99.9% from 2017. Efficiency features for women start at 2017; Elo/score models can use 2010+.
+- Validation:
+  - Men's: 0 games rejected, about 5–14 box scores per season dropped (≈0.1–0.2%, source inconsistencies).
+  - Women's: 19 games rejected (18 in 2017, where ESPN lists 0–0 finals with real box scores).
+- Kalshi: 26,780 settled markets (men's 14,646 from 2025-10-28; women's 12,134 from 2025-11-20) and ≈1,000 open markets. Includes 86 fair-price ("scalar") settlements.
+- Mapping: 27,730 of 27,798 markets mapped (99.76%): 27.7k exact, 24 partial (all spot-checked correct). 18 ambiguous and 50 unmapped are untradeable: cancelled games, non-D1 opponents, and games replayed beyond Kalshi's 48 h rule.
+- Candle backfill: started; about 3 markets/s. Kalshi returns HTTP 429 above roughly 5–8 req/s per IP. The run is resumable (`ncaabot backfill-kalshi --candles-only`).
+
+**Findings that change the design**
+- **Kalshi's time fields are not the tip.**
+  - `expected_expiration_time` is exactly the ESPN tip + 3 h (median and p5–p95 across 27.7k mapped markets).
+  - `occurrence_datetime` is missing on archived markets and can move (e.g. to the resolution time of a postponed game).
+  - The tip comes from ESPN via the mapping (`marketdata.models.KALSHI_EXPIRATION_AFTER_TIP`, `estimated_tip`). Phase 1 §2 has been corrected.
+- **Kalshi and ESPN times can disagree.** After the offset, 3.1% of mapped markets differ by >30 min. The Phase 5 pregame guard must refuse these.
+- **ESPN reuses old-format game IDs across men's and women's**, so games are keyed by sport.
+- **ESPN rejects User-Agents containing "bot".** Data providers use httpx's standard agent (no browser impersonation).
+- **The ESPN D1 scoreboard includes non-D1 opponents.** `teams.is_d1` reflects current D1 membership only; historical D1 status is not tracked (limitation).
+
+**Open for Phase 4**
+- Point-in-time team ratings and features (Elo, adjusted efficiency) from `games` and `team_game_stats`; separate men's/women's.
+- The Kalshi-price backtest set: mapped settled markets × candles (2025-26 season).
+- Optional: a Windows scheduled task for `ncaabot run` (command in README).

@@ -1,0 +1,269 @@
+"""Command-line entry point: ``ncaabot <command>`` (or ``python -m ncaabot``).
+
+All commands only READ external data. None of them can place orders.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import signal
+import threading
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import func, select
+
+from ncaabot.config import get_settings
+from ncaabot.db.session import get_engine, session_scope
+from ncaabot.sports import Sport
+
+
+def _sports(arg: str) -> list[Sport]:
+    return list(Sport) if arg == "both" else [Sport(arg)]
+
+
+def _seasons(arg: str) -> list[int]:
+    if "-" in arg:
+        a, b = arg.split("-")
+        return list(range(int(a), int(b) + 1))
+    return [int(x) for x in arg.split(",")]
+
+
+def _providers():
+    from ncaabot.data.cache import RawCache
+    from ncaabot.data.providers.espn import EspnProvider
+    from ncaabot.data.providers.sdv import SdvProvider
+
+    cache = RawCache(get_settings().data_dir / "raw")
+    return cache, EspnProvider, SdvProvider
+
+
+def cmd_teams(a: argparse.Namespace) -> None:
+    from ncaabot.data.jobs import refresh_teams
+
+    cache, Espn, _ = _providers()
+    espn = Espn.create(cache)
+    try:
+        for sp in _sports(a.sport):
+            print(sp, "D1 teams:", refresh_teams(espn, get_engine(), sp))
+    finally:
+        espn.close()
+
+
+def cmd_backfill_games(a: argparse.Namespace) -> None:
+    from ncaabot.data.jobs import backfill_seasons
+
+    cache, _, Sdv = _providers()
+    sdv = Sdv.create(cache)
+    try:
+        for sp in _sports(a.sport):
+            res = backfill_seasons(
+                sdv, get_engine(), sp, _seasons(a.seasons), max_age_h=a.max_age_h
+            )
+            for season, d in res.items():
+                print(sp, season, {k: v for k, v in d.items() if k != "sample_issues"})
+    finally:
+        sdv.close()
+
+
+def cmd_update_games(a: argparse.Namespace) -> None:
+    from ncaabot.data.jobs import update_recent
+
+    cache, Espn, _ = _providers()
+    espn = Espn.create(cache)
+    try:
+        for sp in _sports(a.sport):
+            d = update_recent(espn, get_engine(), sp, a.days_back, a.days_ahead)
+            print(sp, {k: v for k, v in d.items() if k != "sample_issues"})
+    finally:
+        espn.close()
+
+
+def cmd_backfill_kalshi(a: argparse.Namespace) -> None:
+    from ncaabot.marketdata.history import backfill_candles, backfill_markets
+    from ncaabot.marketdata.kalshi_public import KalshiPublicClient
+
+    with KalshiPublicClient.from_settings() as k:
+        if not a.candles_only:
+            print("markets:", backfill_markets(k, get_engine()))
+        if not a.markets_only:
+            print("candles:", backfill_candles(k, get_engine(), limit=a.limit))
+
+
+def cmd_map(a: argparse.Namespace) -> None:
+    from ncaabot.data.team_mapping import map_markets
+
+    with session_scope() as s:
+        print(map_markets(s, remap=a.remap))
+
+
+def cmd_record(a: argparse.Namespace) -> None:
+    from ncaabot.marketdata.kalshi_public import KalshiPublicClient
+    from ncaabot.marketdata.recorder import PriceRecorder
+
+    with KalshiPublicClient.from_settings() as k:
+        rec = PriceRecorder(k, get_engine())
+        espn = None
+        if getattr(a, "with_games", False):
+            from ncaabot.data.jobs import refresh_teams, update_recent
+
+            cache, Espn, _ = _providers()
+            espn = Espn.create(cache)
+            eng = get_engine()
+            rec.periodic["update_games"] = (
+                a.games_interval_h * 3600,
+                lambda: {
+                    sp.value: {
+                        k2: v
+                        for k2, v in update_recent(espn, eng, sp).items()
+                        if k2 != "sample_issues"
+                    }
+                    for sp in Sport
+                },
+            )
+            rec.periodic["refresh_teams"] = (
+                7 * 86400,
+                lambda: {sp.value: refresh_teams(espn, eng, sp) for sp in Sport},
+            )
+        if a.once:
+            print(rec.tick())
+            return
+        stop = threading.Event()
+        signal.signal(signal.SIGINT, lambda *_: stop.set())
+        signal.signal(signal.SIGTERM, lambda *_: stop.set())
+        logging.getLogger(__name__).info("price recorder started (Ctrl+C to stop)")
+        try:
+            rec.run(stop)
+        finally:
+            if espn is not None:
+                espn.close()
+
+
+def cmd_status(a: argparse.Namespace) -> None:
+    from ncaabot.db.models import (
+        Game,
+        JobRun,
+        KalshiCandle,
+        KalshiMarket,
+        MarketGameLink,
+        MarketSnapshot,
+        Team,
+        TeamGameStats,
+    )
+
+    with session_scope() as s:
+
+        def count(model, *where):
+            return s.scalar(select(func.count()).select_from(model).where(*where))
+
+        out = {
+            "teams": dict(s.execute(select(Team.sport, func.count()).group_by(Team.sport)).all()),
+            "d1_teams": dict(
+                s.execute(
+                    select(Team.sport, func.count()).where(Team.is_d1).group_by(Team.sport)
+                ).all()
+            ),
+            "games_by_season": {
+                f"{sp} {se}": n
+                for sp, se, n in s.execute(
+                    select(Game.sport, Game.season, func.count())
+                    .group_by(Game.sport, Game.season)
+                    .order_by(Game.sport, Game.season)
+                )
+            },
+            "team_box_rows": count(TeamGameStats),
+            "kalshi_markets": dict(
+                s.execute(
+                    select(KalshiMarket.status, func.count()).group_by(KalshiMarket.status)
+                ).all()
+            ),
+            "links": dict(
+                s.execute(
+                    select(MarketGameLink.status, func.count()).group_by(MarketGameLink.status)
+                ).all()
+            ),
+            "snapshots": dict(
+                s.execute(
+                    select(MarketSnapshot.source, func.count()).group_by(MarketSnapshot.source)
+                ).all()
+            ),
+            "snapshots_last_hour": count(
+                MarketSnapshot, MarketSnapshot.captured_at >= datetime.now(UTC) - timedelta(hours=1)
+            ),
+            "candles": count(KalshiCandle),
+            "last_jobs": {
+                j: f"{st} {t:%Y-%m-%d %H:%MZ}"
+                for j, st, t in s.execute(
+                    select(JobRun.job, JobRun.status, func.max(JobRun.started_at)).group_by(
+                        JobRun.job
+                    )
+                )
+            },
+        }
+    print(json.dumps(out, indent=2, default=str))
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="ncaabot", description=__doc__.splitlines()[0])
+    ap.add_argument("-v", "--verbose", action="store_true")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("teams", help="refresh the ESPN D1 team lists")
+    p.add_argument("--sport", choices=["mbb", "wbb", "both"], default="both")
+    p.set_defaults(fn=cmd_teams)
+
+    p = sub.add_parser(
+        "backfill-games", help="load historical games + box scores (sportsdataverse)"
+    )
+    p.add_argument("--sport", choices=["mbb", "wbb", "both"], default="both")
+    p.add_argument("--seasons", default="2012-2027", help="e.g. 2015-2027 or 2026,2027")
+    p.add_argument(
+        "--max-age-h",
+        type=float,
+        default=None,
+        help="re-download cached season files older than this",
+    )
+    p.set_defaults(fn=cmd_backfill_games)
+
+    p = sub.add_parser("update-games", help="refresh recent/upcoming games from ESPN")
+    p.add_argument("--sport", choices=["mbb", "wbb", "both"], default="both")
+    p.add_argument("--days-back", type=int, default=3)
+    p.add_argument("--days-ahead", type=int, default=7)
+    p.set_defaults(fn=cmd_update_games)
+
+    p = sub.add_parser("backfill-kalshi", help="store settled Kalshi NCAA markets + candles")
+    p.add_argument("--limit", type=int, default=None, help="max markets for candles")
+    p.add_argument("--markets-only", action="store_true")
+    p.add_argument("--candles-only", action="store_true")
+    p.set_defaults(fn=cmd_backfill_kalshi)
+
+    p = sub.add_parser("map", help="map Kalshi markets to ESPN games")
+    p.add_argument("--remap", action="store_true", help="re-evaluate already mapped markets")
+    p.set_defaults(fn=cmd_map)
+
+    p = sub.add_parser("record", help="continuously record real Kalshi prices")
+    p.add_argument("--once", action="store_true", help="run a single cycle and exit")
+    p.set_defaults(fn=cmd_record)
+
+    p = sub.add_parser("run", help="record prices + refresh ESPN games periodically")
+    p.add_argument("--once", action="store_true")
+    p.add_argument("--games-interval-h", type=float, default=2.0)
+    p.set_defaults(fn=cmd_record, with_games=True)
+
+    p = sub.add_parser("status", help="show data coverage and last job runs")
+    p.set_defaults(fn=cmd_status)
+
+    a = ap.parse_args(argv)
+    level = getattr(logging, get_settings().log_level.upper(), logging.INFO)
+    logging.basicConfig(
+        level=logging.DEBUG if a.verbose else level,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    a.fn(a)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

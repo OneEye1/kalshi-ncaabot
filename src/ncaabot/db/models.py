@@ -1,5 +1,8 @@
-"""ORM models. Phase 2 covers Kalshi market-data storage only; team, game, model,
-and paper-ledger tables arrive in later phases via Alembic migrations."""
+"""ORM models.
+
+Phase 2: Kalshi market data. Phase 3: teams, games, box scores, Kalshi<->ESPN mapping,
+hourly Kalshi candles, job runs. Model and paper-ledger tables arrive in later phases.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +10,18 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import JSON, ForeignKey, Index, Integer, MetaData, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from ncaabot.db.types import ExactDecimal, UTCDateTime
@@ -122,3 +136,174 @@ class MarketSnapshot(Base):
     volume: Mapped[Decimal | None] = mapped_column(Qty)
     open_interest: Mapped[Decimal | None] = mapped_column(Qty)
     orderbook: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+
+
+# --------------------------------------------------------------------------- Phase 3
+
+
+class Team(Base):
+    """A team as identified by ESPN, per sport ('mbb' / 'wbb')."""
+
+    __tablename__ = "teams"
+    __table_args__ = (UniqueConstraint("sport", "espn_team_id", name="uq_teams_sport_espn"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    sport: Mapped[str] = mapped_column(String(8))
+    espn_team_id: Mapped[str] = mapped_column(String(16))
+    location: Mapped[str] = mapped_column(String(128), default="")
+    nickname: Mapped[str] = mapped_column(String(128), default="")
+    display_name: Mapped[str] = mapped_column(String(160), default="")
+    short_name: Mapped[str] = mapped_column(String(128), default="")
+    abbreviation: Mapped[str] = mapped_column(String(16), default="")
+    # True if ESPN currently lists the team in Division I (groups=50). Historical
+    # D1 membership is not tracked; see DEV_LOG limitations.
+    is_d1: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
+class TeamAlias(Base):
+    """Maps an external name/identifier to a team. Source examples: 'kalshi_name',
+    'kalshi_uuid', 'odds_api'. Aliases are normalised (see data.team_mapping.normalize)."""
+
+    __tablename__ = "team_aliases"
+    __table_args__ = (UniqueConstraint("sport", "source", "alias", name="uq_team_aliases_key"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    sport: Mapped[str] = mapped_column(String(8))
+    source: Mapped[str] = mapped_column(String(32))
+    alias: Mapped[str] = mapped_column(String(160))
+    team_id: Mapped[int] = mapped_column(ForeignKey("teams.id"), index=True)
+    method: Mapped[str] = mapped_column(String(32), default="manual")  # manual | learned
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+def game_key(sport: str, espn_game_id: str) -> str:
+    """Primary key for games. ESPN reuses old-format game IDs across men's and women's."""
+    return f"{sport}:{espn_game_id}"
+
+
+class Game(Base):
+    """A game from ESPN (schedule + result). ``id`` = ``game_key(sport, espn_game_id)``."""
+
+    __tablename__ = "games"
+    __table_args__ = (
+        Index("ix_games_sport_start", "sport", "start_time"),
+        UniqueConstraint("sport", "espn_game_id", name="uq_games_sport_espn"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    espn_game_id: Mapped[str] = mapped_column(String(16))
+    sport: Mapped[str] = mapped_column(String(8))
+    season: Mapped[int] = mapped_column(Integer, index=True)  # ESPN season = ending year
+    season_type: Mapped[int] = mapped_column(Integer)  # 2 regular, 3 postseason
+    start_time: Mapped[datetime] = mapped_column(UTCDateTime)
+    start_time_valid: Mapped[bool] = mapped_column(Boolean, default=True)  # False = TBD
+    status: Mapped[str] = mapped_column(
+        String(16)
+    )  # scheduled|in_progress|final|postponed|canceled|other
+    status_detail: Mapped[str] = mapped_column(String(64), default="")
+    neutral_site: Mapped[bool] = mapped_column(Boolean, default=False)
+    conference_game: Mapped[bool] = mapped_column(Boolean, default=False)
+    home_team_id: Mapped[int] = mapped_column(ForeignKey("teams.id"), index=True)
+    away_team_id: Mapped[int] = mapped_column(ForeignKey("teams.id"), index=True)
+    home_score: Mapped[int | None] = mapped_column(Integer)
+    away_score: Mapped[int | None] = mapped_column(Integer)
+    notes: Mapped[str] = mapped_column(String(256), default="")
+    source: Mapped[str] = mapped_column(String(32))  # espn_api | sdv_schedule
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
+class TeamGameStats(Base):
+    """Per-team box score totals for one game."""
+
+    __tablename__ = "team_game_stats"
+
+    game_id: Mapped[str] = mapped_column(ForeignKey("games.id"), primary_key=True)
+    team_id: Mapped[int] = mapped_column(ForeignKey("teams.id"), primary_key=True)
+    is_home: Mapped[bool] = mapped_column(Boolean)
+    points: Mapped[int] = mapped_column(Integer)
+    fgm: Mapped[int] = mapped_column(Integer)
+    fga: Mapped[int] = mapped_column(Integer)
+    fg3m: Mapped[int] = mapped_column(Integer)
+    fg3a: Mapped[int] = mapped_column(Integer)
+    ftm: Mapped[int] = mapped_column(Integer)
+    fta: Mapped[int] = mapped_column(Integer)
+    orb: Mapped[int | None] = mapped_column(Integer)
+    drb: Mapped[int | None] = mapped_column(Integer)
+    trb: Mapped[int | None] = mapped_column(Integer)
+    ast: Mapped[int | None] = mapped_column(Integer)
+    stl: Mapped[int | None] = mapped_column(Integer)
+    blk: Mapped[int | None] = mapped_column(Integer)
+    tov: Mapped[int | None] = mapped_column(Integer)
+    pf: Mapped[int | None] = mapped_column(Integer)
+    source: Mapped[str] = mapped_column(String(32))
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
+class MarketGameLink(Base):
+    """Kalshi market -> ESPN game + the team the market's YES side refers to.
+
+    Only links with status 'mapped' may ever be traded.
+    """
+
+    __tablename__ = "market_game_links"
+
+    ticker: Mapped[str] = mapped_column(ForeignKey("kalshi_markets.ticker"), primary_key=True)
+    status: Mapped[str] = mapped_column(
+        String(16), index=True
+    )  # mapped|ambiguous|unmapped|conflict
+    game_id: Mapped[str | None] = mapped_column(ForeignKey("games.id"), index=True)
+    yes_team_id: Mapped[int | None] = mapped_column(ForeignKey("teams.id"))
+    method: Mapped[str] = mapped_column(String(32), default="")  # exact|alias|fuzzy|partial
+    confidence: Mapped[float | None] = mapped_column(Float)
+    # Kalshi-estimated tip (expected_expiration - 3h) minus ESPN start
+    tip_diff_minutes: Mapped[float | None] = mapped_column(Float)
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
+class KalshiCandle(Base):
+    """Kalshi OHLC candle (real historical bid/ask), for backtesting."""
+
+    __tablename__ = "kalshi_candles"
+
+    ticker: Mapped[str] = mapped_column(ForeignKey("kalshi_markets.ticker"), primary_key=True)
+    period_minutes: Mapped[int] = mapped_column(Integer, primary_key=True)
+    end_period_ts: Mapped[int] = mapped_column(Integer, primary_key=True)
+    yes_bid_open: Mapped[Decimal | None] = mapped_column(Price)
+    yes_bid_high: Mapped[Decimal | None] = mapped_column(Price)
+    yes_bid_low: Mapped[Decimal | None] = mapped_column(Price)
+    yes_bid_close: Mapped[Decimal | None] = mapped_column(Price)
+    yes_ask_open: Mapped[Decimal | None] = mapped_column(Price)
+    yes_ask_high: Mapped[Decimal | None] = mapped_column(Price)
+    yes_ask_low: Mapped[Decimal | None] = mapped_column(Price)
+    yes_ask_close: Mapped[Decimal | None] = mapped_column(Price)
+    price_close: Mapped[Decimal | None] = mapped_column(Price)
+    price_mean: Mapped[Decimal | None] = mapped_column(Price)
+    volume: Mapped[Decimal | None] = mapped_column(Qty)
+    open_interest: Mapped[Decimal | None] = mapped_column(Qty)
+
+
+class KalshiBackfillState(Base):
+    """Tracks which markets have had their candle history backfilled (resumable)."""
+
+    __tablename__ = "kalshi_backfill_state"
+
+    ticker: Mapped[str] = mapped_column(ForeignKey("kalshi_markets.ticker"), primary_key=True)
+    candles_done_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    n_candles: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str] = mapped_column(Text, default="")
+
+
+class JobRun(Base):
+    """One execution of an ingest/recording job (for monitoring and staleness checks)."""
+
+    __tablename__ = "job_runs"
+    __table_args__ = (Index("ix_job_runs_job_started", "job", "started_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job: Mapped[str] = mapped_column(String(64))
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running|ok|error
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)

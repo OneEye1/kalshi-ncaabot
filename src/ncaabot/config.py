@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     )
 
     db_url: str = f"sqlite:///{(PROJECT_ROOT / 'data' / 'ncaabot.db').as_posix()}"
+    data_dir: Path = PROJECT_ROOT / "data"
 
     kalshi_base_url: str = "https://external-api.kalshi.com/trade-api/v2"
     kalshi_max_rps: float = Field(default=8.0, gt=0, le=20)
@@ -43,6 +44,11 @@ class Settings(BaseSettings):
     @classmethod
     def _check_kalshi_url(cls, v: str) -> str:
         return validate_base_url(v)
+
+    @field_validator("data_dir")
+    @classmethod
+    def _resolve_data_dir(cls, v: Path) -> Path:
+        return v if v.is_absolute() else PROJECT_ROOT / v
 
     @field_validator("db_url")
     @classmethod

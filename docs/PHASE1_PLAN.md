@@ -28,7 +28,7 @@ These were tested with unauthenticated GET requests to `https://external-api.kal
 | Fees | Men's: `fee_type = quadratic_with_maker_fees`, multiplier 1. Women's: `fee_type = quadratic`, multiplier 1. Read at runtime from `/series/{ticker}`. |
 | Settlement source | ESPN (listed in series metadata), the same source we plan to use for results |
 | Prices | `yes_bid/ask_dollars`, `no_bid/ask_dollars` with sizes (`*_size_fp`), `last_price_dollars`, `volume_fp`, `open_interest_fp`, `price_ranges` (1¢ tick on the markets seen) |
-| Timing fields | `open_time`, `close_time` (≈2 days after the game), `expected_expiration_time` and `occurrence_datetime` (both equal to the scheduled tip on the markets seen; must still be cross-checked against ESPN) |
+| Timing fields | `open_time`, `close_time` (≈2 days after the game), `expected_expiration_time` and `occurrence_datetime`. **Correction (Phase 3):** these are *not* the tip. Across 27.7k mapped markets, `expected_expiration_time` = ESPN tip + 3 h exactly (median, p5–p95). `occurrence_datetime` is absent on archived markets and can move to the resolution time of a postponed game. The tip comes from ESPN. |
 | Rules | `rules_primary` names both teams and the scheduled date. Postponement >48 h → both sides settle at a "fair price". |
 | Settled markets | `status=settled` returns `result` (`yes`/`no`) and `settlement_value_dollars` |
 | Price history | `/series/{s}/markets/{t}/candlesticks` returns hourly OHLC of **yes_bid and yes_ask** (not only last trade), plus volume and open interest |
@@ -42,9 +42,9 @@ These were tested with unauthenticated GET requests to `https://external-api.kal
 
 ### Not yet verified (Phase 2/3)
 
-1. How far back NCAA market history goes (when the series started) and how complete the historical endpoints are.
+1. ~~How far back NCAA market history goes~~ ✅ Phase 3: men's from 2025-10-28, women's from 2025-11-20 (one full prior season, 26.8k settled markets).
 2. ~~Order-book depth endpoint behaviour~~ ✅ verified in Phase 2 (see DEV_LOG). Rate limits: no headers exposed; client throttles to 8 req/s.
-3. How often scheduled-start fields disagree with ESPN.
+3. ~~How often scheduled-start fields disagree with ESPN~~ ✅ Phase 3: after the 3 h offset, 3.1% of mapped markets differ by >30 min (0.2% by >24 h). The pregame guard must treat that as a disagreement.
 
 ---
 

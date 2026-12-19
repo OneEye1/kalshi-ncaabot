@@ -23,6 +23,9 @@ ruff check src tests scripts alembic; ruff format src tests scripts alembic
 alembic upgrade head             # apply DB migrations
 alembic revision --autogenerate -m "msg"   # after changing db/models.py
 python scripts/check_marketdata.py [--save]
+ncaabot status                   # data coverage + last job runs
+ncaabot run                      # continuous price recording + ESPN refresh (read-only)
+ncaabot map [--remap]            # Kalshi market -> ESPN game mapping
 ```
 
 ## Conventions
@@ -31,4 +34,7 @@ python scripts/check_marketdata.py [--save]
 - Schema changes go through Alembic migrations (`render_as_batch` for SQLite). Keep models PostgreSQL-compatible (`ExactDecimal`, `UTCDateTime`, JSON).
 - Kalshi order books return bids only; YES ask = 1 − best NO bid. Never treat the midpoint as executable.
 - Read fee type/multiplier from `/series/{ticker}` at runtime; never hard-code fees.
+- **Kalshi time fields are not the tip.** `expected_expiration_time` = scheduled tip + 3 h; `occurrence_datetime` is missing on archived markets and can move. Use the mapped ESPN `Game.start_time`; fall back to `estimated_tip()` only for display. Trade only `market_game_links.status == "mapped"`.
+- Games are keyed `"{sport}:{espn_game_id}"`: old ESPN IDs repeat across men's and women's.
+- Team aliases: add hand-reviewed rows to `config/team_aliases.csv`; don't loosen fuzzy thresholds.
 - Update `docs/DEV_LOG.md` and the README when a phase step completes.
