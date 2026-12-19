@@ -12,8 +12,9 @@ See [docs/MASTER_PROMPT.md](docs/MASTER_PROMPT.md) for the full specification an
 |---|---|
 | 1. Research & planning | ✅ Done |
 | 2. Project setup: repo, environment, database, read-only Kalshi client | ✅ Done |
-| 3. Data infrastructure | Next |
-| 4–8. Models, paper trading, dashboard, integration, live paper trading | Planned |
+| 3. Data infrastructure: games, box scores, Kalshi↔ESPN mapping, price recording, Kalshi history | ✅ Done |
+| 4. Predictive modeling | Next |
+| 5–8. Models, paper trading, dashboard, integration, live paper trading | Planned |
 
 Details in [docs/DEV_LOG.md](docs/DEV_LOG.md).
 
@@ -34,6 +35,29 @@ python -m pytest -m live        # optional: checks against the real Kalshi publi
 python scripts/check_marketdata.py --save   # discover open NCAA markets, store a snapshot
 ```
 
+### Loading data (first time, ~15 min + ~2.5 h for Kalshi candles)
+
+```powershell
+ncaabot teams                              # ESPN D1 team lists
+ncaabot backfill-games --sport mbb --seasons 2008-2027
+ncaabot backfill-games --sport wbb --seasons 2010-2027
+ncaabot update-games                       # ESPN: last 3 days + next 7, missing box scores
+ncaabot backfill-kalshi                    # settled Kalshi NCAA markets + hourly bid/ask candles (resumable)
+ncaabot map                                # map Kalshi markets to ESPN games/teams
+ncaabot status                             # coverage summary and last job runs
+```
+
+### Running continuously
+
+`ncaabot run` records real Kalshi prices (top of book every 5 min; order books from 96 h before tip, every 2 min near tip; deduplicated, with an hourly heartbeat), maps new markets, refreshes ESPN games every 2 h and D1 teams weekly. It only reads data. Stop it with Ctrl+C.
+
+To start it automatically at logon (optional), register a Windows scheduled task. Logs go to `data\logs\`.
+
+```powershell
+$a = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File C:\dev\kalshi-ncaabot\scripts\run_engine.ps1"
+Register-ScheduledTask -TaskName "ncaabot-engine" -Action $a -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Settings (New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5) -ExecutionTimeLimit 0)
+```
+
 To use PostgreSQL instead, set `NCAABOT_DB_URL` (e.g. `postgresql+psycopg://...`), install a driver (`pip install "psycopg[binary]"`), and run `alembic upgrade head`.
 
 ## Layout
@@ -46,9 +70,17 @@ src/ncaabot/
     guard.py                GET-only allow-list transport (the safety boundary)
     kalshi_public.py        read-only Kalshi market-data client
     models.py               typed Series / Event / Market / OrderBook / Candlestick / Trade
+    recorder.py             continuous price / order-book recording
+    history.py              settled-market and candle backfill
+  data/
+    providers/espn.py       ESPN public JSON (schedules, D1 teams, box scores)
+    providers/sdv.py        sportsdataverse season files (historical backfill)
+    validation.py ingest.py jobs.py team_mapping.py
+  cli.py                    `ncaabot` command
+config/team_aliases.csv     hand-reviewed Kalshi-name -> ESPN team aliases
 alembic/                    database migrations
-scripts/check_marketdata.py live smoke test / snapshot recorder
-tests/                      safety, client, database (+ opt-in live tests)
+scripts/                    check_marketdata.py, run_engine.ps1
+tests/                      safety, client, database, providers, mapping, recorder (+ opt-in live)
 docs/                       spec, plan, dev log, architecture
 ```
 
@@ -57,6 +89,12 @@ docs/                       spec, plan, dev log, architecture
 - `KalshiPublicClient` has only `get_*` / `iter_*` read methods.
 - Every request passes through `GuardedTransport`, which rejects: non-GET methods, non-HTTPS, hosts other than Kalshi's production API host, paths outside the public market-data allow-list, account and trading path segments (`portfolio`, `orders`, ...), auth headers, and request bodies. This also applies if the underlying `httpx` client is used directly.
 - `tests/test_safety.py` covers all of the above. It also statically scans the source tree for signing, credential and order code, and checks dependencies for crypto/exchange SDKs.
+
+## Data sources and attribution
+
+- **Kalshi** public market-data API: market prices, order books, settlements and history (read-only, no account).
+- **ESPN** public JSON endpoints (unofficial): schedules, results, D1 teams, box scores.
+- **SportsDataverse** ([sportsdataverse-data](https://github.com/sportsdataverse/sportsdataverse-data), CC-BY-4.0): historical ESPN schedules and team box scores, used for the backfill.
 
 ## Simulated results
 

@@ -1,0 +1,6 @@
+# Curated Kalshi-name -> ESPN team aliases. Every row is reviewed by hand.
+# sport,source,alias,espn_team_id,note
+mbb,kalshi_name,University at Albany,399,ESPN location "UAlbany"
+wbb,kalshi_name,University at Albany,399,ESPN location "UAlbany"
+mbb,kalshi_name,North Carolina St.,152,ESPN location "NC State"
+wbb,kalshi_name,North Carolina St.,152,ESPN location "NC State"

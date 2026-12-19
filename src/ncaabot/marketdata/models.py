@@ -11,13 +11,26 @@ ask ladders are derived from the opposite side's bids.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 ONE = Decimal("1")
+
+# Empirical (Phase 3, 27.6k NCAA markets): Kalshi's expected_expiration_time (and, for
+# unchanged games, occurrence_datetime) is the scheduled tip + 3h, i.e. an expected game
+# END, not the tip. occurrence_datetime can also move (e.g. to the resolution time of a
+# postponed game). Use ESPN's start time for the tip whenever a game mapping exists.
+KALSHI_EXPIRATION_AFTER_TIP = timedelta(hours=3)
+
+
+def estimated_tip(expected_expiration_time: datetime | None) -> datetime | None:
+    """Kalshi-only tip estimate. Prefer the mapped ESPN start time where available."""
+    if expected_expiration_time is None:
+        return None
+    return expected_expiration_time - KALSHI_EXPIRATION_AFTER_TIP
 
 
 def _dec(v: Any) -> Decimal | None:

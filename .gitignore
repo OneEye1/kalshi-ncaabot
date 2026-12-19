@@ -6,7 +6,7 @@
 *.key
 
 # Local data (SQLite DB, raw caches, exports)
-data/
+/data/
 *.db
 *.db-wal
 *.db-shm
