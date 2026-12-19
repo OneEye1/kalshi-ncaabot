@@ -197,6 +197,26 @@ def test_candlesticks_parsing(make_client) -> None:
     assert c.price_close == Decimal("0.49")
 
 
+def test_candlesticks_parsing_fixed_point_fields(make_client) -> None:
+    """The /series/.../candlesticks endpoint uses *_dollars and *_fp field names."""
+    candle = {
+        "end_period_ts": 1793556000,
+        "open_interest_fp": "235816.38",
+        "volume_fp": "9794.70",
+        "price": {"close_dollars": "0.9900", "mean_dollars": "0.9800"},
+        "yes_ask": {"open_dollars": "1.0000", "close_dollars": "0.6200", "low_dollars": "0.61"},
+        "yes_bid": {"open_dollars": "0.9900", "close_dollars": "0.6000"},
+    }
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"candlesticks": [candle]})
+
+    [c] = make_client(handler).get_candlesticks("KXNCAAMBGAME", T, 1, 2)
+    assert c.yes_bid_close == Decimal("0.60") and c.yes_ask_close == Decimal("0.62")
+    assert c.yes_ask_low == Decimal("0.61") and c.price_mean == Decimal("0.98")
+    assert c.volume == Decimal("9794.70") and c.open_interest == Decimal("235816.38")
+
+
 def test_rate_limiter_spaces_requests() -> None:
     from ncaabot.marketdata.kalshi_public import _RateLimiter
 
