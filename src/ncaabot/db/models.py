@@ -307,3 +307,27 @@ class JobRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     status: Mapped[str] = mapped_column(String(16), default="running")  # running|ok|error
     detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class ModelPrediction(Base):
+    """A pre-game win probability as issued by a registered model (audit trail).
+
+    ``data_as_of`` is the start time of the latest completed game the ratings had seen;
+    the paper trader must only use predictions issued before the tip.
+    """
+
+    __tablename__ = "model_predictions"
+    __table_args__ = (
+        UniqueConstraint("game_id", "model_version", "data_as_of", name="uq_prediction"),
+        Index("ix_model_predictions_game", "game_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    game_id: Mapped[str] = mapped_column(String(32), ForeignKey("games.id"))
+    sport: Mapped[str] = mapped_column(String(8))
+    model_version: Mapped[str] = mapped_column(String(64))  # "<sport>/<timestamp>"
+    model_name: Mapped[str] = mapped_column(String(32))
+    p_home: Mapped[float] = mapped_column(Float)
+    data_as_of: Mapped[datetime] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    features: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
