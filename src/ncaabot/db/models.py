@@ -449,3 +449,41 @@ class TradingControl(Base):
     halted: Mapped[bool] = mapped_column(Boolean, default=False)  # drawdown halt
     halt_reason: Mapped[str] = mapped_column(String(256), default="")
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
+# --------------------------------------------------------------------------- Phase 8
+class ShadowEvaluation(Base):
+    """What the paper engine saw when it evaluated a game, traded or not (read-only data).
+
+    One row per evaluation whose inputs changed (prediction, either side's best bid/ask
+    or size, or the reasons it was not traded), and at least hourly otherwise. Never
+    touches the ledger: it exists to score the model against Kalshi's real executable
+    prices live, including at model weights the engine is not trading at.
+    """
+
+    __tablename__ = "shadow_evaluations"
+    __table_args__ = (Index("ix_shadow_evaluations_game", "game_id", "evaluated_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    game_id: Mapped[str] = mapped_column(ForeignKey("games.id"))
+    sport: Mapped[str] = mapped_column(String(8))
+    evaluated_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    tip: Mapped[datetime] = mapped_column(UTCDateTime)  # ESPN start time when evaluated
+    prediction_id: Mapped[int | None] = mapped_column(ForeignKey("model_predictions.id"))
+    model_version: Mapped[str] = mapped_column(String(64), default="")
+    p_home: Mapped[float | None] = mapped_column(Float)
+    home_ticker: Mapped[str] = mapped_column(ForeignKey("kalshi_markets.ticker"))
+    home_bid: Mapped[Decimal | None] = mapped_column(Price)
+    home_ask: Mapped[Decimal | None] = mapped_column(Price)
+    home_ask_size: Mapped[Decimal | None] = mapped_column(Qty)
+    home_snapshot_id: Mapped[int | None] = mapped_column(ForeignKey("market_snapshots.id"))
+    away_ticker: Mapped[str] = mapped_column(ForeignKey("kalshi_markets.ticker"))
+    away_bid: Mapped[Decimal | None] = mapped_column(Price)
+    away_ask: Mapped[Decimal | None] = mapped_column(Price)
+    away_ask_size: Mapped[Decimal | None] = mapped_column(Qty)
+    away_snapshot_id: Mapped[int | None] = mapped_column(ForeignKey("market_snapshots.id"))
+    fee_type: Mapped[str] = mapped_column(String(48))
+    fee_multiplier: Mapped[Decimal] = mapped_column(Price)
+    model_weight: Mapped[float] = mapped_column(Float)  # configured weight at the time
+    fails: Mapped[list[str]] = mapped_column(JSON, default=list)
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("paper_orders.id"))

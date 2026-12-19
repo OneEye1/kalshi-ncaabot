@@ -273,3 +273,38 @@ Tests: 220 offline (20 new).
 **Open, for Phase 8**
 - Keep `ncaabot run --paper` running to grow the recorded books. Then re-run the realism report (price movement, candle vs book) and `backfill-kalshi` for settled markets.
 - Decision 8 is still pending. The shipped `model_weight` 0 means no paper trades until a strategy shows out-of-sample edge.
+
+## 2026-12-19: Phase 8, live paper trading (started)
+
+**Gap found:** with `model_weight` 0 the engine records nothing. Rejected games were only counted, so a live season would have left no record to judge the model by.
+
+**Shadow log** (`shadow_evaluations`, migration `0005`)
+- Every paper cycle writes one row per evaluated game: prediction, both markets' real best bid, ask and size (with their snapshot ids), fee schedule, configured weight, reasons not traded, and the paper order if one was recorded.
+- A row is written when anything changes, and at least hourly. It is part of the same transaction as the game's order, and it never touches the ledger.
+- Games already holding a position are now evaluated too. The risk check's `one_position_per_game` still blocks a second order.
+
+**Live report** (`ncaabot paper live`, `paper/live.py`), per sport:
+- Each game is scored at its last evaluation before the 15-minute cutoff, using Kalshi's official results on both markets. Inconsistent or missing results are excluded and counted.
+- Forecast: model vs the Kalshi mid on the same games, with log loss, Brier score, calibration and a day-resampled CI.
+- Pure-model shadow trades: one contract at the real ask plus the fee, at EV thresholds 0–8¢, with P&L, SE, ROI and win rate.
+- CLV against the last recorded pregame book.
+- The actual ledger, plus operational freshness: last predictions, last shadow evaluation, paper-cycle errors.
+
+**Fixed:** `scripts/run_engine.ps1`, used by the optional scheduled task, started `ncaabot run` without `--paper`. It would have recorded prices but never predicted, evaluated or traded. It now passes `--paper`.
+
+**First live pass** (one `ncaabot run --paper --once`, read-only):
+- 153 upcoming games evaluated against real books, no errors, no paper orders (weight 0).
+- 153 shadow rows: 83 men's, 70 women's.
+- At those prices the pure model would buy in 24 men's and 16 women's games at EV ≥ 3¢. Phase 4 found such edges lost money after fees on 2025-27 data, so the live log is a check, not a signal.
+
+**Runbook** ([LIVE_TRADING.md](LIVE_TRADING.md)) covers:
+- what runs, the daily checks, and how the report scores games;
+- **a pre-registered rule** for proposing `model_weight > 0`: ≥ 300 scored games; log loss better than Kalshi with the CI below 0; shadow P&L at 3¢ positive by ≥ 2 SE over ≥ 100 trades; positive CLV. It is a proposal pending the owner's approval;
+- the known weaknesses.
+
+Tests: 225 offline (5 new: shadow logging, dedupe/heartbeat/tip change, order link and held games, decision-point scoring with excluded and unsettled games, CLV).
+
+**Open**
+- Keep `ncaabot run --paper` running through the season, either in a terminal or via the scheduled task, which needs the owner's go-ahead.
+- Decision 8 (limits) and the pre-registered weight rule need the owner's approval.
+- Re-run `paper live` and `paper realism` weekly; record findings and weaknesses here.

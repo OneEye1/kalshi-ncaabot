@@ -32,6 +32,7 @@ ncaabot report --out docs/MODEL_REPORTS/<file>.md
 ncaabot paper status|cycle|approve N|reject N|mode auto|pause|resume|stop|reconcile
 ncaabot paper backtest both --weight 1.0 [--save]   # replay paper rules on unseen seasons
 ncaabot paper realism [--out docs/SIM_REALISM.md]   # simulator vs recorded real books
+ncaabot paper live [--out docs/LIVE_REPORT.md]       # live model vs Kalshi from the shadow log
 ncaabot dashboard                # Streamlit UI on 127.0.0.1:8501 (pip install -e ".[dashboard]")
 ```
 
@@ -50,6 +51,7 @@ ncaabot dashboard                # Streamlit UI on 127.0.0.1:8501 (pip install -
 - Paper trading: limits come from `config/trading.json` (decision 8 defaults, `approved: false` until the owner approves). Never change limits or `model_weight` without the owner's say-so. Cash comes only from `ledger_entries`; positions are derived from fills minus settlements. `ncaabot paper reconcile` must stay clean. Settle only from Kalshi's official `result`/`settlement_value`.
 - Dashboard (`src/ncaabot/dashboard/`): `queries.py` read-only, `actions.py` writes only DB control rows and the trading config, `pages.py` UI. It must never import the Kalshi client, the paper engine or an HTTP library, never bind beyond 127.0.0.1, and never be deployed/published. Approvals go through the engine (`process_approved`), which re-checks with fresh data.
 - Risk caps are hard guarantees: size with the worst cost an order can pay (limit price + `max_taker_fee_per_contract` over the price range); Kelly uses the expected cost. `tests/test_stress.py` checks every fill against every cap. A paper game is one transaction: any error records nothing.
+- Phase 8 shadow log (`shadow_evaluations`): written by the paper cycle for every evaluated game, never touches the ledger. The live report scores each game at its last evaluation before the cutoff, with Kalshi's official results only. The rule for proposing a non-zero `model_weight` is pre-registered in `docs/LIVE_TRADING.md`; don't change it after seeing results.
 - Network imports are allowed only in the modules listed in `tests/test_safety.py::NETWORK_ALLOWED`. Adding one there needs the owner's review.
 - Write text files with `encoding="utf-8"` (Windows defaults to cp1252).
 - Update `docs/DEV_LOG.md` and the README when a phase step completes.

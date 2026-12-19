@@ -313,8 +313,11 @@ def cmd_paper(a: argparse.Namespace) -> None:
                 out["trades"] = r.trades
                 print(f"saved {save_result(out, get_settings().data_dir / 'backtests')}")
         return
-    if a.action == "realism":
-        from ncaabot.paper.realism import render, report
+    if a.action in ("realism", "live"):
+        if a.action == "live":
+            from ncaabot.paper.live import render, report
+        else:
+            from ncaabot.paper.realism import render, report
 
         md = render(report(get_engine(), cfg, datetime.now(UTC)))
         if a.out:
@@ -483,6 +486,7 @@ def main(argv: list[str] | None = None) -> int:
             "reconcile",
             "backtest",
             "realism",
+            "live",
         ],
     )
     p.add_argument(
@@ -501,7 +505,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--save", action="store_true", help="backtest only: save results for the dashboard"
     )
-    p.add_argument("--out", default=None, help="realism only: write the markdown report here")
+    p.add_argument("--out", default=None, help="realism/live only: write the markdown report here")
     p.set_defaults(fn=cmd_paper)
 
     p = sub.add_parser("dashboard", help="start the local Streamlit dashboard")
