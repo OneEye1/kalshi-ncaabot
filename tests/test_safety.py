@@ -298,3 +298,110 @@ def test_dashboard_never_calls_external_services() -> None:
     assert 'toolbarMode = "viewer"' in cfg  # no "Deploy" (publish) button
     cli = (SRC / "cli.py").read_text(encoding="utf-8")
     assert re.search(r'"--server\.address",\s*"127\.0\.0\.1"', cli)
+
+
+# --- structural verification: where network access can exist at all ------------------
+
+NETWORK_MODULES = {
+    "httpx",
+    "requests",
+    "urllib",
+    "urllib3",
+    "http",
+    "socket",
+    "ssl",
+    "aiohttp",
+    "websockets",
+    "websocket",
+    "ftplib",
+    "smtplib",
+    "telnetlib",
+    "subprocess",
+    "grpc",
+}
+# The only modules allowed to import any of the above, and what they may import.
+NETWORK_ALLOWED = {
+    "marketdata/guard.py": {"httpx", "urllib"},  # the GET-only allow-list transport
+    "marketdata/kalshi_public.py": {"httpx"},  # read-only Kalshi client (uses the guard)
+    "data/http.py": {"httpx"},  # GET-only ESPN/sportsdataverse helper (no Kalshi hosts)
+    "cli.py": {"subprocess"},  # launches the local Streamlit dashboard
+}
+
+
+def _top_level_imports(path) -> set[str]:
+    import ast
+
+    mods: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            mods |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            mods.add(node.module.split(".")[0])
+        elif isinstance(node, ast.Call) and getattr(node.func, "id", "") == "__import__":
+            mods.add("<dynamic import>")
+    return mods
+
+
+def test_network_access_is_confined_to_known_modules() -> None:
+    """Parse every module: network-capable imports exist only where listed above, so
+    every outbound request goes through either the guarded Kalshi client or the GET-only
+    provider helper. Dynamic imports are not allowed anywhere."""
+    seen = {}
+    for path in SRC.rglob("*.py"):
+        rel = path.relative_to(SRC).as_posix()
+        mods = _top_level_imports(path)
+        assert "<dynamic import>" not in mods, rel
+        net = mods & NETWORK_MODULES
+        if net:
+            seen[rel] = net
+    for rel, net in seen.items():
+        assert rel in NETWORK_ALLOWED and net <= NETWORK_ALLOWED[rel], (rel, net)
+
+
+def test_provider_http_refuses_kalshi() -> None:
+    from ncaabot.data.http import ProviderHttp
+
+    with pytest.raises(PermissionError):
+        ProviderHttp(frozenset({"api.elections.kalshi.com"}))
+    with pytest.raises(PermissionError):
+        ProviderHttp(
+            frozenset({"site.api.espn.com"}),
+            follow_redirect_hosts=frozenset({"trading-api.kalshi.com"}),
+        )
+    from ncaabot.data.providers.espn import ESPN_HOSTS
+    from ncaabot.data.providers.sdv import SDV_HOSTS, SDV_REDIRECT_HOSTS
+
+    for h in ESPN_HOSTS | SDV_HOSTS | SDV_REDIRECT_HOSTS:
+        assert "kalshi" not in h
+
+
+def test_no_exchange_sdk_or_crypto_installed() -> None:
+    """Check the installed environment (incl. transitive deps), not just pyproject."""
+    from importlib.metadata import distributions
+
+    names = {(d.metadata["Name"] or "").lower() for d in distributions()}
+    for bad in (
+        "kalshi",
+        "kalshi-python",
+        "ccxt",
+        "pycryptodome",
+        "pycryptodomex",
+        "cryptography",
+        "rsa",
+        "web3",
+    ):
+        assert bad not in names, f"{bad} is installed: review why before allowing it"
+    assert not any("kalshi" in n for n in names)
+
+
+def test_allow_list_has_no_account_or_trading_endpoint() -> None:
+    """Inspect the guard's actual allow-list objects."""
+    from ncaabot.marketdata import guard
+
+    assert guard.ALLOWED_METHODS == frozenset({"GET"})
+    assert all(h.endswith(".kalshi.com") and "demo" not in h for h in guard.ALLOWED_HOSTS)
+    for pat in guard.ALLOWED_PATH_PATTERNS:
+        segments = {s for s in pat.pattern.split("/") if s and "{" not in s and "[" not in s}
+        assert not segments & guard.FORBIDDEN_SEGMENTS, pat.pattern
+    for seg in ("portfolio", "orders", "order", "balance", "positions", "fills"):
+        assert seg in guard.FORBIDDEN_SEGMENTS

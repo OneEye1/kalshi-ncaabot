@@ -1,0 +1,41 @@
+# Offline checks on every push and pull request. No secrets, no network calls to Kalshi
+# (live tests are deselected by default), read-only repository permissions.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NCAABOT_DB_URL: sqlite:///${{ github.workspace }}/ci/ncaabot.db
+      NCAABOT_DATA_DIR: ${{ github.workspace }}/ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: python -m pip install -e ".[dev,dashboard]"
+      - name: Lint
+        run: |
+          ruff check src tests scripts alembic
+          ruff format --check src tests scripts alembic
+      - name: Migrations match the models
+        run: |
+          alembic upgrade head
+          alembic check
+      - name: Tests (offline; includes the safety suite)
+        run: python -m pytest -q

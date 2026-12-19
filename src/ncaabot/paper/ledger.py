@@ -33,6 +33,8 @@ log = logging.getLogger(__name__)
 ZERO = Decimal(0)
 ET = ZoneInfo("America/New_York")
 SETTLED_STATUSES = ("settled", "finalized")
+# Statuses that exist only inside one engine transaction; never committed.
+TRANSIENT_STATUSES = ("executing", "approving")
 
 
 class LedgerError(RuntimeError):
@@ -303,4 +305,8 @@ def reconcile(s: Session, cfg: TradingConfig) -> list[str]:
         got = sum((f.contracts for f in fills if f.order_id == o.id), ZERO)
         if got > o.contracts:
             problems.append(f"order {o.id} overfilled: {got} > {o.contracts}")
+        if o.status in TRANSIENT_STATUSES:
+            problems.append(f"order {o.id} left in transient status {o.status!r}")
+        if got > 0 and o.status not in ("filled", "partially_filled"):
+            problems.append(f"order {o.id} has fills but status {o.status!r}")
     return problems

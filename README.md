@@ -16,8 +16,8 @@ See [docs/MASTER_PROMPT.md](docs/MASTER_PROMPT.md) for the full specification an
 | 4. Predictive modeling: ratings, features, model selection, test, comparison with real Kalshi prices | ✅ Done |
 | 5. Paper-trading infrastructure: simulator, ledger, EV, sizing, risk, settlement, replay backtest | ✅ Done (risk defaults awaiting approval) |
 | 6. Dashboard: Streamlit UI, analytics, manual approval, controls, emergency stop | ✅ Done |
-| 7. Integration and testing | Next |
-| 8. Live paper trading | Planned |
+| 7. Integration and testing: end-to-end, stress, recovery, simulator realism, CI | ✅ Done |
+| 8. Live paper trading | Next |
 
 Details in [docs/DEV_LOG.md](docs/DEV_LOG.md).
 
@@ -74,6 +74,7 @@ ncaabot paper mode auto             # or manual (default)
 ncaabot paper pause | resume | stop # stop = emergency stop; "resume clear-halt" clears a drawdown halt
 ncaabot paper reconcile             # ledger consistency check
 ncaabot paper backtest both --weight 1.0   # replay the rules on unseen seasons' pregame quotes
+ncaabot paper realism --out docs/SIM_REALISM.md   # simulator assumptions vs recorded real books
 ncaabot run --paper                 # recorder + predictions every 2 h + a paper cycle every 10 min
 ```
 
@@ -144,7 +145,8 @@ docs/                       spec, plan, dev log, architecture
 - Every request passes through `GuardedTransport`, which rejects: non-GET methods, non-HTTPS, hosts other than Kalshi's production API host, paths outside the public market-data allow-list, account and trading path segments (`portfolio`, `orders`, ...), auth headers, and request bodies. This also applies if the underlying `httpx` client is used directly.
 - The paper engine reaches Kalshi only through `KalshiPublicClient`; `paper/`, `trading/` and `backtest/` import no HTTP or socket library (tested).
 - The dashboard imports neither the Kalshi client nor the paper engine nor any HTTP library, listens on 127.0.0.1 only and has no Deploy button (tested).
-- `tests/test_safety.py` covers all of the above. It also statically scans the source tree for signing, credential and order code, and checks dependencies for crypto/exchange SDKs.
+- Network access is confined by test to four modules: the guard, the Kalshi client, the GET-only ESPN/sportsdataverse helper (which refuses any Kalshi host), and the CLI's dashboard launcher. The installed environment is checked for exchange SDKs and crypto libraries.
+- `tests/test_safety.py` covers all of the above. CI (`.github/workflows/ci.yml`) runs lint, migrations and the offline tests, including the safety suite, on every push and pull request. It also statically scans the source tree for signing, credential and order code, and checks dependencies for crypto/exchange SDKs.
 
 ## Data sources and attribution
 

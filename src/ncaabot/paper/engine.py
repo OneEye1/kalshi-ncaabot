@@ -43,7 +43,7 @@ from ncaabot.paper import ledger
 from ncaabot.paper.config import TradingConfig
 from ncaabot.paper.simulator import conservative_fill
 from ncaabot.trading.ev import blend, ev_per_contract
-from ncaabot.trading.fees import taker_fee_per_contract
+from ncaabot.trading.fees import max_taker_fee_per_contract, taker_fee_per_contract
 from ncaabot.trading.risk import RiskContext, check
 from ncaabot.trading.sizing import SizingInputs, size_position
 
@@ -101,6 +101,11 @@ class PaperEngine:
                 o.reason = "emergency_stop" if ctl.emergency_stop else "approval_window_passed"
                 expired += 1
         settled = ledger.settle_positions(s, now)
+        problems = ledger.reconcile(s, self.cfg)
+        if problems and not ctl.halted:
+            ctl.halted = True
+            ctl.halt_reason = "ledger inconsistent: " + "; ".join(problems)[:200]
+            log.error("paper trading halted: %s", ctl.halt_reason)
         eq = ledger.mark_equity(s, now)
         peak = ledger.peak_equity(s) or eq.equity
         if not ctl.halted and eq.equity < peak * (1 - self.cfg.max_drawdown_frac):
@@ -115,6 +120,7 @@ class PaperEngine:
             "equity": str(eq.equity),
             "cash": str(eq.cash),
             "unmarked_positions": eq.unmarked,
+            "ledger_problems": problems,
         }
 
     def _blocked(self, s: Session) -> str | None:
@@ -238,13 +244,20 @@ class PaperEngine:
         )
         return check(ctx, self.cfg)
 
-    def _size(self, s: Session, c: Candidate, fee: tuple[str, Decimal], now: datetime):
+    def _size(
+        self, s: Session, c: Candidate, fee: tuple[str, Decimal], limit: Decimal, now: datetime
+    ):
+        """Size at the worst cost the order can pay: every contract at the limit price
+        with the highest per-contract fee between the best ask and the limit. So the
+        simulated fill can never exceed the per-game, exposure or cash-reserve caps."""
         eq = ledger.mark_equity(s, now, store=False)
-        unit = c.best_ask + taker_fee_per_contract(c.best_ask, Decimal(1), *fee)
-        return size_position(
+        expected = c.best_ask + taker_fee_per_contract(c.best_ask, Decimal(1), *fee)
+        unit = limit + max_taker_fee_per_contract(c.best_ask, limit, *fee)
+        sizing = size_position(
             SizingInputs(
                 p=c.p_trade,
-                unit_cost=unit,
+                unit_cost=expected,
+                worst_unit_cost=unit,
                 equity=eq.equity,
                 cash=eq.cash,
                 open_cost=eq.open_cost,
@@ -255,6 +268,7 @@ class PaperEngine:
                 step=self.cfg.contract_step,
             )
         )
+        return sizing, eq, unit
 
     def _limit_price(self, c: Candidate, fee: tuple[str, Decimal]) -> Decimal:
         """Highest price that still clears min_ev (fee estimated at the best ask)."""
@@ -306,16 +320,21 @@ class PaperEngine:
         }
         if fails:
             return decision, fails
-        sz = self._size(s, best, fee, now)
+        limit = self._limit_price(best, fee)
+        sz, eq, unit = self._size(s, best, fee, limit, now)
         decision["sizing"] = {
             "contracts": str(sz.contracts),
             "budget": str(sz.budget),
             "binding": sz.binding,
             "kelly_stake": str(sz.kelly_stake),
+            "worst_unit_cost": str(unit),
+            "equity": str(eq.equity),
+            "cash": str(eq.cash),
+            "open_cost": str(eq.open_cost),
         }
         if sz.contracts <= 0:
             return decision, [f"size_zero_{sz.binding}"]
-        decision["limit_price"] = str(self._limit_price(best, fee))
+        decision["limit_price"] = str(limit)
         decision["_candidate"] = best
         decision["_fee"] = fee
         return decision, []
@@ -396,10 +415,26 @@ class PaperEngine:
         if self.cfg_loader is not None:
             self.cfg = self.cfg_loader()
         now = self.clock()
-        summary: dict[str, Any] = {"at": now.isoformat()}
         with session_scope(self.engine) as s:
             run = JobRun(job="paper_cycle", started_at=now)
             s.add(run)
+            s.flush()
+            run_id = run.id
+        try:
+            summary = self._cycle(now)
+        except Exception as e:
+            with session_scope(self.engine) as s:
+                r = s.get(JobRun, run_id)
+                r.finished_at, r.status, r.detail = self.clock(), "error", {"error": repr(e)[:500]}
+            raise
+        with session_scope(self.engine) as s:
+            r = s.get(JobRun, run_id)
+            r.finished_at, r.status, r.detail = self.clock(), "ok", summary
+        return summary
+
+    def _cycle(self, now: datetime) -> dict[str, Any]:
+        summary: dict[str, Any] = {"at": now.isoformat()}
+        with session_scope(self.engine) as s:
             summary.update(self.housekeeping(s, now))
             blocked = self._blocked(s)
             mode = ledger.controls(s).mode
@@ -410,47 +445,43 @@ class PaperEngine:
             with session_scope(self.engine) as s:
                 games = [g.id for g in self.upcoming_games(s, now)]
             for gid in games:
-                with session_scope(self.engine) as s:  # one transaction per game
-                    game = s.get(Game, gid)
-                    if self.game_busy(s, gid):
-                        reasons["one_position_per_game"] += 1
-                        continue
-                    try:
-                        d, fails = self.evaluate_game(s, game, self.clock())
-                    except Exception as e:  # noqa: BLE001 - one bad game must not stop the cycle
-                        log.warning("paper: evaluating %s failed: %s", gid, e)
-                        reasons["error"] += 1
-                        continue
-                    if fails:
-                        reasons.update(fails)
-                        continue
-                    o = self._record_paper_order(s, game, d, mode, self.clock())
-                    if mode == "auto":
-                        self._execute(s, o, d["_candidate"], d["_fee"])
-                    recorded.append(
-                        {
-                            "order_id": o.id,
-                            "ticker": o.ticker,
-                            "status": o.status,
-                            "contracts": str(o.contracts),
-                            "limit": str(o.limit_price),
-                            "ev": str(o.ev_per_contract),
-                        }
-                    )
+                try:
+                    out = self._trade_game(gid, mode, reasons)
+                except Exception as e:  # noqa: BLE001 - that game's transaction is rolled back
+                    log.warning("paper: game %s failed, nothing recorded: %s", gid, e)
+                    reasons["error"] += 1
+                    continue
+                if out is not None:
+                    recorded.append(out)
             summary["games_considered"] = len(games)
         summary.update(
             {"blocked": blocked, "mode": mode, "orders": recorded, "skipped": dict(reasons)}
         )
-        with session_scope(self.engine) as s:
-            r = s.scalars(
-                select(JobRun)
-                .where(JobRun.job == "paper_cycle")
-                .order_by(JobRun.id.desc())
-                .limit(1)
-            ).first()
-            if r is not None:
-                r.finished_at, r.status, r.detail = self.clock(), "ok", summary
         return summary
+
+    def _trade_game(self, gid: str, mode: str, reasons: Counter[str]) -> dict | None:
+        """Evaluate one game and, if it qualifies, record (and in auto mode simulate) the
+        paper order, all in one transaction: an error anywhere records nothing."""
+        with session_scope(self.engine) as s:
+            game = s.get(Game, gid)
+            if self.game_busy(s, gid):
+                reasons["one_position_per_game"] += 1
+                return None
+            d, fails = self.evaluate_game(s, game, self.clock())
+            if fails:
+                reasons.update(fails)
+                return None
+            o = self._record_paper_order(s, game, d, mode, self.clock())
+            if mode == "auto":
+                self._execute(s, o, d["_candidate"], d["_fee"])
+            return {
+                "order_id": o.id,
+                "ticker": o.ticker,
+                "status": o.status,
+                "contracts": str(o.contracts),
+                "limit": str(o.limit_price),
+                "ev": str(o.ev_per_contract),
+            }
 
     def approve(self, order_id: int) -> PaperOrder:
         """Manual approval: re-evaluate the game now with fresh data; book only if it

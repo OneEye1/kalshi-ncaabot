@@ -44,3 +44,17 @@ def taker_fee_per_contract(
     if contracts <= 0:
         raise ValueError("contracts must be positive")
     return taker_fee(price, contracts, fee_type, multiplier) / contracts
+
+
+def max_taker_fee_per_contract(
+    lo: Decimal, hi: Decimal, fee_type: str, multiplier: Decimal
+) -> Decimal:
+    """Upper bound on the fee per contract for any fill at prices in ``[lo, hi]``.
+
+    The fee is rounded up per price level, and ``ceil(n * x) <= n * ceil(x)``, so the
+    one-contract fee at the price in the range closest to 0.50 (where P x (1 - P) peaks)
+    bounds every level's fee per contract.
+    """
+    half = Decimal("0.5")
+    worst = half if lo <= half <= hi else (hi if hi < half else lo)
+    return taker_fee(worst, Decimal(1), fee_type, multiplier)

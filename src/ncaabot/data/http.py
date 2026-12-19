@@ -18,6 +18,10 @@ log = logging.getLogger(__name__)
 _RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
 
 
+def _is_kalshi(host: str) -> bool:
+    return "kalshi" in host.lower()
+
+
 class ProviderHTTPError(RuntimeError):
     def __init__(self, status_code: int, url: str) -> None:
         super().__init__(f"HTTP {status_code} for {url}")
@@ -37,6 +41,8 @@ class ProviderHttp:
         sleep: Callable[[float], None] = time.sleep,
         follow_redirect_hosts: frozenset[str] = frozenset(),
     ) -> None:
+        if any(_is_kalshi(h) for h in allowed_hosts | follow_redirect_hosts):
+            raise PermissionError("Kalshi is reachable only through KalshiPublicClient")
         self._allowed = allowed_hosts
         self._redirect_hosts = follow_redirect_hosts
         self._interval = 1.0 / max_rps
@@ -71,6 +77,8 @@ class ProviderHttp:
     def _check(self, url: httpx.URL, allowed: frozenset[str]) -> None:
         if url.scheme != "https" or url.host not in allowed:
             raise PermissionError(f"host not allow-listed for this provider: {url}")
+        if _is_kalshi(url.host):
+            raise PermissionError("Kalshi is reachable only through KalshiPublicClient")
 
     def get(self, url: str, params: dict[str, Any] | None = None) -> httpx.Response:
         """GET with retries. Follows redirects only to explicitly allowed hosts."""
