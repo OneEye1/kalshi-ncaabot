@@ -331,3 +331,121 @@ class ModelPrediction(Base):
     data_as_of: Mapped[datetime] = mapped_column(UTCDateTime)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     features: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+# --------------------------------------------------------------------------- Phase 5
+# Paper trading. Everything below is SIMULATED: no order is ever sent anywhere.
+
+Money = ExactDecimal(18, 4)  # USD amounts in the paper ledger
+
+
+class PaperOrder(Base):
+    """A simulated limit buy of YES on one team's market (a recommendation until approved).
+
+    Status: pending_approval -> filled | partially_filled | unfilled | rejected | expired.
+    Orders are immediate-or-cancel against the real book; nothing rests.
+    """
+
+    __tablename__ = "paper_orders"
+    __table_args__ = (
+        UniqueConstraint("client_key", name="uq_paper_orders_client_key"),
+        Index("ix_paper_orders_game", "game_id"),
+        Index("ix_paper_orders_status", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    client_key: Mapped[str] = mapped_column(String(128))  # duplicate-order prevention
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+    ticker: Mapped[str] = mapped_column(ForeignKey("kalshi_markets.ticker"))
+    game_id: Mapped[str] = mapped_column(ForeignKey("games.id"))
+    sport: Mapped[str] = mapped_column(String(8))
+    mode: Mapped[str] = mapped_column(String(16))  # manual | auto
+    strategy: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(24))
+    limit_price: Mapped[Decimal] = mapped_column(Price)
+    contracts: Mapped[Decimal] = mapped_column(Qty)
+    prediction_id: Mapped[int | None] = mapped_column(ForeignKey("model_predictions.id"))
+    model_version: Mapped[str] = mapped_column(String(64), default="")
+    p_model: Mapped[float | None] = mapped_column(Float)
+    p_trade: Mapped[float | None] = mapped_column(Float)
+    ev_per_contract: Mapped[Decimal | None] = mapped_column(Price)
+    snapshot_id: Mapped[int | None] = mapped_column(ForeignKey("market_snapshots.id"))
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    reason: Mapped[str] = mapped_column(String(256), default="")
+    decision: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class PaperFill(Base):
+    """A simulated fill against a real recorded order book."""
+
+    __tablename__ = "paper_fills"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("paper_orders.id"), index=True)
+    filled_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    ticker: Mapped[str] = mapped_column(ForeignKey("kalshi_markets.ticker"), index=True)
+    contracts: Mapped[Decimal] = mapped_column(Qty)
+    cost: Mapped[Decimal] = mapped_column(Money)  # sum of price x size, before fees
+    fee: Mapped[Decimal] = mapped_column(Money)
+    liquidity: Mapped[str] = mapped_column(String(8), default="taker")
+    snapshot_id: Mapped[int | None] = mapped_column(ForeignKey("market_snapshots.id"))
+    recheck_snapshot_id: Mapped[int | None] = mapped_column(ForeignKey("market_snapshots.id"))
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # levels taken
+
+
+class LedgerEntry(Base):
+    """Append-only cash journal. Cash = sum(amount)."""
+
+    __tablename__ = "ledger_entries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    kind: Mapped[str] = mapped_column(String(16))  # deposit | trade | fee | settlement
+    amount: Mapped[Decimal] = mapped_column(Money)
+    ticker: Mapped[str | None] = mapped_column(String(128))
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("paper_orders.id"))
+    fill_id: Mapped[int | None] = mapped_column(ForeignKey("paper_fills.id"))
+    note: Mapped[str] = mapped_column(String(256), default="")
+
+
+class PaperSettlement(Base):
+    """Settlement of a paper position from Kalshi's official result (once per ticker)."""
+
+    __tablename__ = "paper_settlements"
+
+    ticker: Mapped[str] = mapped_column(ForeignKey("kalshi_markets.ticker"), primary_key=True)
+    settled_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    result: Mapped[str] = mapped_column(String(16))
+    settlement_value: Mapped[Decimal] = mapped_column(Price)  # payout per YES contract
+    contracts: Mapped[Decimal] = mapped_column(Qty)
+    payout: Mapped[Decimal] = mapped_column(Money)
+    cost_basis: Mapped[Decimal] = mapped_column(Money)  # cost + fees of the position
+
+
+class PaperEquity(Base):
+    """Equity snapshot: cash + open positions marked to the real YES bid."""
+
+    __tablename__ = "paper_equity"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    cash: Mapped[Decimal] = mapped_column(Money)
+    positions_value: Mapped[Decimal] = mapped_column(Money)
+    equity: Mapped[Decimal] = mapped_column(Money)
+    open_cost: Mapped[Decimal] = mapped_column(Money)
+    unmarked: Mapped[int] = mapped_column(Integer, default=0)  # positions without a bid
+
+
+class TradingControl(Base):
+    """Single-row switchboard (id = 1): mode, pause, emergency stop, drawdown halt."""
+
+    __tablename__ = "trading_controls"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    mode: Mapped[str] = mapped_column(String(16), default="manual")  # manual | auto
+    paused: Mapped[bool] = mapped_column(Boolean, default=False)
+    emergency_stop: Mapped[bool] = mapped_column(Boolean, default=False)
+    halted: Mapped[bool] = mapped_column(Boolean, default=False)  # drawdown halt
+    halt_reason: Mapped[str] = mapped_column(String(256), default="")
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)

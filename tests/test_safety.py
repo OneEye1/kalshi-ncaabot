@@ -264,3 +264,16 @@ def test_env_example_has_no_kalshi_credentials() -> None:
         assert not (
             "KALSHI" in key and any(w in key for w in ("KEY", "SECRET", "PASSWORD", "TOKEN"))
         ), key
+
+
+def test_paper_trading_code_has_no_network_access_of_its_own() -> None:
+    """The paper engine, simulator, ledger and trading rules may reach Kalshi only through
+    KalshiPublicClient (GET-only, allow-listed). No HTTP libraries, sockets or other venues."""
+    pkgs = [SRC / "paper", SRC / "trading", SRC / "backtest"]
+    files = [p for d in pkgs for p in d.rglob("*.py")]
+    assert files
+    banned = r"\b(import|from)\s+(httpx|requests|urllib|http\.client|socket|aiohttp|websockets)\b"
+    offenders = [
+        str(p.relative_to(ROOT)) for p in files if re.search(banned, p.read_text(encoding="utf-8"))
+    ]
+    assert offenders == []
