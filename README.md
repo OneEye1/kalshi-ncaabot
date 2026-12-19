@@ -101,9 +101,16 @@ For live paper trading run `ncaabot run --paper`: it adds model predictions ever
 To start it automatically at logon (optional), register a Windows scheduled task. It runs `scripts\run_engine.ps1`, which starts `ncaabot run --paper`. Logs go to `data\logs\`.
 
 ```powershell
+$u = "$env:USERDOMAIN\$env:USERNAME"   # your account only: no admin rights needed
 $a = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File C:\dev\kalshi-ncaabot\scripts\run_engine.ps1"
-Register-ScheduledTask -TaskName "ncaabot-engine" -Action $a -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Settings (New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5) -ExecutionTimeLimit 0)
+$p = New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited
+$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5) -ExecutionTimeLimit 0
+Register-ScheduledTask -TaskName "ncaabot-engine" -Action $a -Principal $p -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) -Settings $s
+Start-ScheduledTask -TaskName "ncaabot-engine"   # start now instead of at next logon
 ```
+
+Without the battery options Windows won't start the task on battery and stops it when the laptop is unplugged. Stop it with `Stop-ScheduledTask -TaskName ncaabot-engine`; remove it with `Unregister-ScheduledTask -TaskName ncaabot-engine`.
+
 
 To use PostgreSQL instead, set `NCAABOT_DB_URL` (e.g. `postgresql+psycopg://...`), install a driver (`pip install "psycopg[binary]"`), and run `alembic upgrade head`.
 

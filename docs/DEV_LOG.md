@@ -308,3 +308,10 @@ Tests: 225 offline (5 new: shadow logging, dedupe/heartbeat/tip change, order li
 - Keep `ncaabot run --paper` running through the season, either in a terminal or via the scheduled task, which needs the owner's go-ahead.
 - Decision 8 (limits) and the pre-registered weight rule need the owner's approval.
 - Re-run `paper live` and `paper realism` weekly; record findings and weaknesses here.
+
+**2026-12-19: engine running as a scheduled task** (owner approved). Task `ncaabot-engine`:
+- runs at logon for the owner's account only, so no admin rights are needed;
+- may run on battery and keeps running when unplugged;
+- restarts up to 3 times.
+
+Fixed while starting it: `run_engine.ps1` exited immediately with code 1. Windows PowerShell 5.1 turns a native program's stderr into errors under `ErrorActionPreference=Stop` when redirected with `*>>`, so the engine's first log line aborted the script. `cmd` now does the redirection. First scheduled cycle: 153 games, no errors, shadow log 153 → 256 rows.
