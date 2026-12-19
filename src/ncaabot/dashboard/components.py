@@ -12,6 +12,7 @@ from ncaabot.dashboard.format import ET, fmt_time
 from ncaabot.dashboard.services import Status, now
 
 APP_NAME = "NCAA Basketball Paper-Trading Bot"
+PAGES: dict = {}  # page function name -> st.Page, filled by navigation for switch_page
 SIM_BANNER = "PAPER TRADING - SIMULATED. No order is ever sent to any exchange."
 
 SOURCES = {
@@ -52,27 +53,37 @@ def explain(
     key: str, *, data: pd.DataFrame | None = None, period: str = "", label: str = "What is this?"
 ) -> None:
     """Click-to-open explanation: simple, how it works, technical, then underlying records."""
-    e = EXPLANATIONS[key]
     with st.popover(label):
-        st.markdown(f"**{e.title}**")
-        st.markdown(e.what)
-        if e.why:
-            st.markdown(f"**Why it matters.** {e.why}")
-        if e.how:
-            st.markdown(f"**How it is calculated.** {e.how}")
-        if e.interpret:
-            st.markdown(f"**How to read it.** {e.interpret}")
-        if period:
-            st.caption(f"Reporting period: {period}")
-        if e.technical:
-            with st.expander("Technical details"):
-                st.markdown(e.technical)
-        if data is not None:
-            with st.expander("Underlying records"):
-                if data.empty:
-                    st.caption("No records yet.")
-                else:
-                    st.dataframe(data, hide_index=True)
+        _explanation(key, data, period)
+
+
+def _explanation(key: str, data: pd.DataFrame | None, period: str) -> None:
+    e = EXPLANATIONS[key]
+    st.markdown(f"**{e.title}**")
+    st.markdown(e.what)
+    if e.why:
+        st.markdown(f"**Why it matters.** {e.why}")
+    if e.how:
+        st.markdown(f"**How it is calculated.** {e.how}")
+    if e.interpret:
+        st.markdown(f"**How to read it.** {e.interpret}")
+    if period:
+        st.caption(f"Reporting period: {period}")
+    if e.technical:
+        with st.expander("Technical details"):
+            st.markdown(e.technical)
+    if data is not None:
+        with st.expander("Underlying records"):
+            if data.empty:
+                st.caption("No records yet.")
+            else:
+                st.dataframe(data, hide_index=True)
+
+
+def card_label(label: str, value: str) -> str:
+    """Two lines of popover label; ``$`` is escaped so it is not read as a formula."""
+    safe = value.replace("$", "\\$")
+    return f"{label}\n\n**{safe}**"
 
 
 def kpi_card(
@@ -80,13 +91,14 @@ def kpi_card(
     value: str,
     key: str,
     *,
-    delta: str | None = None,
     data: pd.DataFrame | None = None,
     period: str = "",
 ) -> None:
-    with st.container(border=True):
-        st.metric(label, value, delta)
-        explain(key, data=data, period=period, label="Explain")
+    """The whole card is the button that opens its explanation."""
+    slug = "".join(c if c.isalnum() else "_" for c in label)
+    with st.container(key=f"kpi_{slug}"):
+        with st.popover(card_label(label, value), width="stretch"):
+            _explanation(key, data, period)
 
 
 def search_rows(df: pd.DataFrame, text: str) -> pd.DataFrame:
@@ -124,14 +136,23 @@ def data_table(
 
 def _layout(fig: go.Figure, title: str, x_title: str, y_title: str) -> go.Figure:
     fig.update_layout(
-        title=title,
+        title={"text": title, "y": 0.98, "yanchor": "top"},
         xaxis_title=x_title,
         yaxis_title=y_title,
-        margin={"l": 10, "r": 10, "t": 50, "b": 10},
+        margin={"l": 10, "r": 10, "t": 95, "b": 10},
         legend={"orientation": "h", "y": -0.25},
         colorway=styles.SERIES,
     )
     return fig
+
+
+RANGE_BUTTONS = {
+    "buttons": [
+        {"count": 7, "label": "7 days", "step": "day", "stepmode": "backward"},
+        {"count": 1, "label": "1 month", "step": "month", "stepmode": "backward"},
+        {"step": "all", "label": "All"},
+    ]
+}
 
 
 def line_figure(
@@ -142,15 +163,7 @@ def line_figure(
     fig = go.Figure()
     for column, name in series.items():
         fig.add_scatter(x=times, y=df[column], name=name, mode="lines+markers")
-    fig.update_xaxes(
-        rangeselector={
-            "buttons": [
-                {"count": 7, "label": "7 days", "step": "day", "stepmode": "backward"},
-                {"count": 1, "label": "1 month", "step": "month", "stepmode": "backward"},
-                {"step": "all", "label": "All"},
-            ]
-        }
-    )
+    fig.update_xaxes(rangeselector=RANGE_BUTTONS)
     fig.update_yaxes(tickprefix="$", tickformat=",.2f")
     fig.update_layout(hovermode="x unified", showlegend=True)
     return _layout(fig, title, "Time (US Eastern)", y_title)
@@ -163,6 +176,21 @@ def bar_figure(values: pd.Series, *, title: str, x_title: str) -> go.Figure:
     return _layout(fig, title, x_title, "")
 
 
-def chart(fig: go.Figure, key: str, caption: str) -> None:
-    st.plotly_chart(fig, key=key, width="stretch")
-    st.caption(caption)
+def time_bar_figure(values: pd.Series, *, title: str, y_title: str) -> go.Figure:
+    """Bars over calendar periods (index = date strings) with date-range buttons."""
+    fig = go.Figure(go.Bar(x=pd.to_datetime(values.index), y=values.to_numpy()))
+    fig.update_xaxes(rangeselector=RANGE_BUTTONS)
+    return _layout(fig, title, "Date", y_title)
+
+
+def chart(fig: go.Figure, key: str, caption: str, *, clickable: bool = False) -> list[dict]:
+    """Draw a chart. A ``clickable`` chart returns the points the viewer has selected."""
+    if not clickable:
+        st.plotly_chart(fig, key=key, width="stretch")
+        st.caption(caption)
+        return []
+    event = st.plotly_chart(
+        fig, key=key, width="stretch", on_select="rerun", selection_mode="points"
+    )
+    st.caption(f"{caption} Click a point or bar to see its records.")
+    return list(event.selection.points) if event else []

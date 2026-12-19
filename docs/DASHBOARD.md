@@ -40,12 +40,16 @@ before each game started. A game is an "opportunity" only if the engine created 
 - Not recorded by the bot, so not shown: predicted score, per-game factor contributions,
   feature distributions, missing-value statistics, drift monitoring, trading volume,
   a price-change feed.
-- Activity entries open in place; they do not navigate to another page.
-- Charts are not clickable for drill-down; use the tables and matchup or order selectors.
-- Cards open through their Explain button rather than by clicking the whole card.
-- Filters are per page, with no single reset button; team and contract filtering on tables is
-  by the search box.
-- The returns and activity charts use Streamlit charts without the date-range buttons.
+- Click-through exists on the value, P&L, cumulative-trade, allocation and comparison charts.
+  Returns, activity, importance, skip-reason and calibration charts do not open records.
+- Upcoming games are limited by both the sidebar dates and the hours window.
+
+## Filters and navigation
+
+Sport, team and date filters in the sidebar apply to lists and analysis on every page, and
+**Reset filters** clears them and the page filters. Account totals, risk limits, approvals
+and Presentation Mode are never filtered. Clicking anywhere on a headline card opens its
+explanation; **Open record** in the activity feed jumps to the order in Trade History.
 
 ## Testing
 

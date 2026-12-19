@@ -7,7 +7,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from ncaabot.config import get_settings
-from ncaabot.dashboard import analytics, components, services
+from ncaabot.dashboard import analytics, components, filters, services
 from ncaabot.dashboard.format import ET
 from ncaabot.models.metrics import calibration_table, summary
 from ncaabot.paper.config import load_config
@@ -37,18 +37,17 @@ def calibration_figure(table: pd.DataFrame, title: str) -> go.Figure:
 
 
 def _filtered(sport: str, d: pd.DataFrame) -> pd.DataFrame:
-    c = st.columns(4)
-    season = c[0].multiselect("Season", sorted(d.season.unique()), key=f"se{sport}")
-    version = c[1].multiselect("Model version", sorted(d.model_version.unique()), key=f"mv{sport}")
-    dates = c[2].date_input("Date range (ET)", value=(), key=f"dr{sport}")
-    lo, hi = c[3].slider("Probability range", 0.0, 1.0, (0.0, 1.0), 0.05, key=f"pr{sport}")
+    d = filters.apply(d, filters.current(), time="start", teams=("home", "away"))
+    c = st.columns(3)
+    season = c[0].multiselect("Season", sorted(d.season.unique()), key=f"f_se{sport}")
+    version = c[1].multiselect(
+        "Model version", sorted(d.model_version.unique()), key=f"f_mv{sport}"
+    )
+    lo, hi = c[2].slider("Probability range", 0.0, 1.0, (0.0, 1.0), 0.05, key=f"f_pr{sport}")
     if season:
         d = d[d.season.isin(season)]
     if version:
         d = d[d.model_version.isin(version)]
-    if len(dates) == 2:
-        day = pd.to_datetime(d.start, utc=True).dt.tz_convert(ET).dt.date
-        d = d[(day >= dates[0]) & (day <= dates[1])]
     return d[d.p_home.between(lo, hi)]
 
 
@@ -79,8 +78,11 @@ def live_section(sport: str, results: pd.DataFrame) -> None:
     )
     d = d.sort_values("start")
     so_far = ((d.p_home >= 0.5) == (d.home_won == 1)).expanding().mean() * 100
-    st.markdown("**Accuracy over time** (running %, games in date order)")
-    st.line_chart(pd.DataFrame({"accuracy %": so_far.to_numpy()}), x_label="Games")
+    times = pd.to_datetime(d.start, utc=True).dt.tz_convert(ET)
+    fig = go.Figure(go.Scatter(x=times, y=so_far, mode="lines+markers"))
+    fig.update_xaxes(rangeselector=components.RANGE_BUTTONS)
+    fig.update_layout(title="Accuracy so far (running)", yaxis_title="Accuracy (%)")
+    components.chart(fig, f"acc_{sport}", "Share of winners picked, in date order.")
 
 
 def market_section(sport: str) -> None:
@@ -146,8 +148,12 @@ def page_model_performance() -> None:
         results = analytics.prediction_results(s)
     manifests = analytics.manifests(get_settings().data_dir / "models")
     tabs = st.tabs(list(analytics.SPORTS.values()))
+    chosen = filters.current().sport
     for tab, (sport, name) in zip(tabs, analytics.SPORTS.items(), strict=True):
         with tab:
+            if chosen not in ("All", name):
+                st.info(f"Hidden by the sport filter ({chosen}).")
+                continue
             m = manifests.get(sport)
             if m:
                 st.markdown(f"**{name} model:** `{m.get('model')}` ({m['version']})")

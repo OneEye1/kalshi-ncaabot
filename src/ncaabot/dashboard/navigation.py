@@ -6,7 +6,7 @@ import logging
 
 import streamlit as st
 
-from ncaabot.dashboard import components, services
+from ncaabot.dashboard import components, filters, services
 from ncaabot.dashboard.views.games import page_games
 from ncaabot.dashboard.views.glossary import page_glossary
 from ncaabot.dashboard.views.history import page_history
@@ -32,12 +32,20 @@ SECTIONS = [
 
 def header() -> None:
     components.header(services.status(load_config()))
+    active = filters.current().describe()
+    if active and not st.session_state.get("presentation"):
+        st.info(
+            f"Active filters - {'; '.join(active)}. They apply to lists and analysis; "
+            "account totals always cover the whole account."
+        )
 
 
 def sidebar() -> None:
     with st.sidebar:
         st.error(components.SIM_BANNER)
         st.toggle("Advisor Presentation Mode", key="presentation")
+        if not st.session_state.get("presentation"):
+            filters.controls()
 
 
 def main() -> None:
@@ -50,6 +58,9 @@ def main() -> None:
             st.Page(fn, title=title, icon=icon, default=fn is page_overview)
             for fn, title, icon in SECTIONS
         ]
+        components.PAGES.update(
+            {fn.__name__: p for (fn, _, _), p in zip(SECTIONS, pages, strict=True)}
+        )
     pg = st.navigation(pages)
     try:
         header()

@@ -373,3 +373,57 @@ def test_dashboard_import_never_loads_the_engine() -> None:
     code = "import sys, ncaabot.dashboard.navigation; print('ncaabot.paper.engine' in sys.modules)"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False"
+
+
+def test_shared_filters() -> None:
+    from datetime import date
+
+    import pandas as pd
+
+    from ncaabot.dashboard.filters import Filters, apply
+
+    df = pd.DataFrame(
+        {
+            "at": ["2026-01-05T03:00:00Z", "2026-01-09T18:00:00Z"],
+            "sport": ["mbb", "Women's"],  # codes and labels both work
+            "game": ["Duke @ Iowa", "UConn @ Ohio"],
+        }
+    )
+
+    def games(f):
+        return apply(df, f, time="at", sport="sport", teams=("game",)).game.tolist()
+
+    assert len(games(Filters())) == 2
+    assert games(Filters(sport="Men's")) == ["Duke @ Iowa"]
+    assert games(Filters(team="uconn")) == ["UConn @ Ohio"]
+    # 03:00 UTC on the 5th is the evening of the 4th in US Eastern.
+    assert games(Filters(start=date(2026, 1, 4), end=date(2026, 1, 4))) == ["Duke @ Iowa"]
+
+
+def test_reset_filters_button(dash_env) -> None:
+    at = _app("page_overview")
+    at.text_input(key="f_team").input("duke").run()
+    assert any("Active filters" in i.value for i in at.info)
+    next(b for b in at.button if b.label == "Reset filters").click().run()
+    assert not at.exception
+    assert at.text_input(key="f_team").value == ""
+    assert not any("Active filters" in i.value for i in at.info)
+
+
+def test_activity_entry_opens_the_order_record(engine, paper, dash_env) -> None:
+    from pathlib import Path
+
+    from streamlit.testing.v1 import AppTest
+
+    _, oid = _pending(paper)
+    app = Path(__file__).parents[1] / "src" / "ncaabot" / "dashboard" / "app.py"
+    at = AppTest.from_file(str(app), default_timeout=60).run()
+    at.button(key=f"open{oid}").click().run()
+    assert not at.exception, at.exception
+    assert any(f"order #{oid}" in h.value for h in at.subheader)
+
+
+def test_card_label_escapes_dollars() -> None:
+    from ncaabot.dashboard.components import card_label
+
+    assert card_label("Cash", "$83.54") == "Cash\n\n**\\$83.54**"

@@ -5,8 +5,8 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from ncaabot.dashboard import analytics, components, queries, services
-from ncaabot.dashboard.format import ET, NOT_AVAILABLE, money, pct, to_et
+from ncaabot.dashboard import analytics, components, filters, queries, services
+from ncaabot.dashboard.format import NOT_AVAILABLE, money, pct, to_et
 from ncaabot.dashboard.views.common import order_detail
 
 STATUSES = [
@@ -22,21 +22,22 @@ STATUSES = [
 
 
 def _filtered(df: pd.DataFrame) -> pd.DataFrame:
-    c = st.columns(3)
-    sport = c[0].selectbox("Sport", ["All", "Men's", "Women's"])
-    result = c[1].selectbox("Profitability", ["All", "Profitable", "Unprofitable", "Open"])
-    dates = c[2].date_input("Opened between (ET)", value=())
-    if sport != "All":
-        df = df[df.sport == sport]
+    result = st.selectbox(
+        "Profitability", ["All", "Profitable", "Unprofitable", "Open"], key="f_result"
+    )
+    df = filters.apply(
+        df,
+        filters.current(),
+        time="opened_at",
+        sport="sport",
+        teams=("game", "team", "contract"),
+    )
     if result == "Profitable":
         df = df[df.pnl.astype(float) > 0]
     elif result == "Unprofitable":
         df = df[df.pnl.astype(float) <= 0]
     elif result == "Open":
         df = df[df.status == "open"]
-    if len(dates) == 2 and not df.empty:
-        day = pd.to_datetime(df.opened_at, utc=True).dt.tz_convert(ET).dt.date
-        df = df[(day >= dates[0]) & (day <= dates[1])]
     return df
 
 
@@ -77,17 +78,30 @@ def _charts(df: pd.DataFrame) -> None:
         components.chart(fig, f"hist_{column}", "Settled simulated trades only.")
     if len(settled) > 1:
         fig = components.line_figure(
-            settled.assign(total=settled.pnl.cumsum()),
+            settled.assign(total=settled.pnl.astype(float).cumsum()),
             "opened_at",
             {"total": "Cumulative settled P&L"},
             title="Contribution of each trade (simulated)",
             y_title="USD",
         )
-        components.chart(fig, "hist_cum", "Each point is one settled trade.")
+        fig.data[0].customdata = settled.id.tolist()
+        points = components.chart(
+            fig, "hist_cum", "Each point is one settled trade.", clickable=True
+        )
+        if points:
+            order_detail(int(settled.id.iloc[points[0]["point_index"]]))
 
 
 def page_history() -> None:
     st.title("Trade History")
+    selected = st.session_state.get("open_order")
+    if selected is not None:
+        with st.container(border=True):
+            st.subheader(f"Selected record: order #{selected}")
+            if st.button("Close record"):
+                del st.session_state.open_order
+                st.rerun()
+            order_detail(selected)
     components.section("Simulated trades", "paper")
     with services.session() as s:
         trades = analytics.trades(s)
@@ -101,11 +115,22 @@ def page_history() -> None:
         _charts(df)
 
     st.subheader("All orders, including those never filled")
-    statuses = st.multiselect("Status", STATUSES, default=["filled", "partially_filled"])
+    statuses = st.multiselect(
+        "Status", STATUSES, default=["filled", "partially_filled"], key="f_statuses"
+    )
     with services.session() as s:
         orders = queries.orders(s, statuses or None)
+        sports = analytics.position_sports(s, orders.ticker.tolist())
+    orders = orders.assign(sport=orders.ticker.map(sports))
+    orders = filters.apply(
+        orders,
+        filters.current(),
+        time="created_at",
+        sport="sport",
+        teams=("game", "yes_team", "ticker"),
+    )
     if orders.empty:
-        st.info("No paper orders with these statuses.")
+        st.info("No paper orders match.")
         return
     components.data_table(to_et(orders, ["created_at", "tip", "expires_at"]), "orders")
     oid = st.selectbox("Explain order", orders.id.tolist())

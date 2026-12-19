@@ -330,3 +330,6 @@ Fixed while starting it: `run_engine.ps1` exited immediately with code 1. Window
   confirmed. The header says "Running" only if the engine cycled in the last 25 minutes.
 - No engine, ledger or trading-rule change. 240 offline tests passed; pages checked in a
   browser on the real database. Gaps against the spec are listed in `docs/DASHBOARD.md`.
+- Follow-up: whole cards open explanations; shared sidebar filters with reset; chart
+  click-through and activity-to-record navigation; date buttons on returns and activity.
+  244 offline tests.

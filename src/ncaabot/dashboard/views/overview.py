@@ -5,9 +5,9 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from ncaabot.dashboard import analytics, components, queries, services
-from ncaabot.dashboard.format import NOT_AVAILABLE, money, pct
-from ncaabot.dashboard.views.common import order_detail, when
+from ncaabot.dashboard import analytics, components, filters, queries, services
+from ncaabot.dashboard.format import ET, NOT_AVAILABLE, money, pct, to_et
+from ncaabot.dashboard.views.common import when
 from ncaabot.models.metrics import accuracy
 from ncaabot.paper.config import load_config
 
@@ -71,8 +71,8 @@ def cards(view: dict) -> None:
         )
     with c[2]:
         components.kpi_card(
-            f"Prediction accuracy (games: {len(res)})",
-            NOT_AVAILABLE if acc is None else pct(acc),
+            "Prediction accuracy",
+            NOT_AVAILABLE if acc is None else f"{pct(acc)} of {len(res)}",
             "prediction_accuracy",
             data=res,
             period="Finished games that had a prediction before tip",
@@ -110,6 +110,21 @@ def summary_text(view: dict) -> None:
     st.caption("A winning trade and a correct prediction are different measurements.")
 
 
+def _day_records(view: dict, points: list[dict]) -> None:
+    """Ledger entries on the day of the clicked point."""
+    if not points:
+        return
+    day = str(points[0]["x"])[:10]
+    ledger = view["ledger"]
+    when_ = pd.to_datetime(ledger.time, utc=True).dt.tz_convert(ET).dt.strftime("%Y-%m-%d")
+    rows = ledger[when_ == day]
+    st.markdown(f"**Ledger entries on {day}**")
+    if rows.empty:
+        st.caption("Nothing was bought, sold or settled that day; only prices changed.")
+    else:
+        st.dataframe(to_et(rows, ["time"]), hide_index=True)
+
+
 def portfolio_charts(view: dict, key: str) -> None:
     curve, start = view["curve"], float(view["summary"]["starting_balance"])
     if len(curve) < 2:
@@ -123,7 +138,10 @@ def portfolio_charts(view: dict, key: str) -> None:
         y_title="USD",
     )
     fig.add_hline(y=start, line_dash="dot", annotation_text="Starting balance")
-    components.chart(fig, f"{key}_value", "Value of the paper account each time it was recorded.")
+    points = components.chart(
+        fig, f"{key}_value", "Value of the paper account each time it was recorded.", clickable=True
+    )
+    _day_records(view, points)
     fig = components.line_figure(
         curve.assign(pnl=curve.equity - start),
         "ts",
@@ -131,46 +149,61 @@ def portfolio_charts(view: dict, key: str) -> None:
         title="Cumulative profit / loss (simulated)",
         y_title="USD",
     )
-    components.chart(fig, f"{key}_pnl", "Portfolio value minus the starting balance.")
+    points = components.chart(
+        fig, f"{key}_pnl", "Portfolio value minus the starting balance.", clickable=True
+    )
+    _day_records(view, points)
 
 
 def returns_and_activity(view: dict) -> None:
-    curve, trades = view["curve"], view["trades"]
-    every = st.radio("Returns", ["Daily", "Weekly"], horizontal=True)
+    f = filters.current()
+    curve = view["curve"]
+    every = st.radio("Returns", ["Daily", "Weekly"], horizontal=True, key="f_returns")
     returns = pd.Series(dtype=float)
     if len(curve) > 1:
-        series = curve.set_index(pd.to_datetime(curve.ts, utc=True)).equity
+        series = curve.set_index(pd.to_datetime(curve.ts, utc=True).dt.tz_convert(ET)).equity
         rule = "D" if every == "Daily" else "W"
         returns = series.resample(rule).last().dropna().pct_change().dropna()
     if returns.empty:
         st.info("Returns need at least two periods of history.")
     else:
         values = pd.Series(returns.to_numpy() * 100, index=returns.index.strftime("%Y-%m-%d"))
-        st.bar_chart(values, y_label="Return (%)", x_label=f"{every} period")
-        st.caption("Change in portfolio value from one period to the next.")
-    st.markdown("**Trading activity** - simulated trades opened per day")
-    sport = st.radio("Activity for", ["All", "Men's", "Women's"], horizontal=True)
-    t = trades if sport == "All" else trades[trades.sport == sport]
-    if t.empty:
-        st.info("No simulated trades yet.")
+        fig = components.time_bar_figure(values, title=f"{every} returns", y_title="Return (%)")
+        components.chart(fig, "returns", "Change in value of the whole account per period.")
+    trades = filters.apply(
+        view["trades"], f, time="opened_at", sport="sport", teams=("game", "team")
+    )
+    if trades.empty:
+        st.info("No simulated trades to chart for these filters.")
     else:
-        days = pd.to_datetime(t.opened_at, utc=True).dt.strftime("%Y-%m-%d")
-        st.bar_chart(days.value_counts().sort_index(), y_label="Trades", x_label="Day")
+        days = pd.to_datetime(trades.opened_at, utc=True).dt.tz_convert(ET).dt.strftime("%Y-%m-%d")
+        fig = components.time_bar_figure(
+            days.value_counts().sort_index(), title="Trading activity", y_title="Trades opened"
+        )
+        components.chart(fig, "activity", "Simulated trades opened per day.")
 
 
 def activity() -> None:
     st.subheader("Recent activity")
     with services.session() as s:
-        orders = queries.orders(s, limit=8)
+        orders = queries.orders(s, limit=100)
         jobs = queries.job_status(s)
+        sports = analytics.position_sports(s, orders.ticker.tolist())
+    orders = orders.assign(sport=orders.ticker.map(sports))
+    orders = filters.apply(
+        orders, filters.current(), time="created_at", sport="sport", teams=("game", "yes_team")
+    ).head(8)
     for r in orders.itertuples():
         result = "" if pd.isna(r.pnl) else f", settled {money(r.pnl)}"
-        with st.expander(f"Order #{r.id} {r.status}{result} - {r.game} ({when(r.created_at)})"):
-            order_detail(r.id)
+        a, b = st.columns([5, 1])
+        a.markdown(f"Order #{r.id} {r.status}{result} - {r.game} ({when(r.created_at)})")
+        if b.button("Open record", key=f"open{r.id}"):
+            st.session_state.open_order = int(r.id)
+            st.switch_page(components.PAGES["page_history"])
     for r in jobs[jobs.status == "error"].itertuples():
         st.warning(f"Job {r.job} failed ({when(r.started_at)}). See Risk & System Health.")
     if orders.empty:
-        st.info("No paper orders yet.")
+        st.info("No paper orders to show.")
 
 
 def page_overview() -> None:

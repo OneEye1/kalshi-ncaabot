@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import date
 from decimal import Decimal
 
 import pandas as pd
 import streamlit as st
 
-from ncaabot.dashboard import actions, analytics, components, queries, services
+from ncaabot.dashboard import actions, analytics, components, filters, queries, services
 from ncaabot.dashboard.format import ET, money, to_et
 from ncaabot.dashboard.views.common import do, order_detail, when
 from ncaabot.db.models import PaperOrder
@@ -18,7 +17,7 @@ from ncaabot.trading.fees import UnknownFeeType, max_taker_fee_per_contract
 
 def page_games() -> None:
     st.title("Games & Trading Opportunities")
-    hours = st.sidebar.slider("Games starting within (hours)", 6, 96, 48, step=6)
+    hours = st.sidebar.slider("Games starting within (hours)", 6, 96, 48, step=6, key="f_hours")
     approvals, games, compare = st.tabs(["Approvals", "Upcoming games", "Compare"])
     with services.session() as s:
         matchups = analytics.matchups(s, services.now(), hours)
@@ -113,20 +112,17 @@ def approvals_section() -> None:
 def filtered(matchups: list[dict]) -> list[dict]:
     if not matchups:
         return []
-    c = st.columns(5)
-    sport = c[0].selectbox("Sport", ["All", "Men's", "Women's"])
-    team = c[1].text_input("Team")
-    status = c[2].multiselect("Status", sorted({m["status"] for m in matchups}))
-    days: list[date] = sorted({m["tip"].astimezone(ET).date() for m in matchups})
-    day = c[3].selectbox("Date (ET)", ["All", *days])
-    market = c[4].selectbox("Market", ["All", "Available", "Unavailable"])
+    a, b = st.columns(2)
+    status = a.multiselect("Status", sorted({m["status"] for m in matchups}), key="f_opp")
+    market = b.selectbox("Market", ["All", "Available", "Unavailable"], key="f_market")
+    f = filters.current()
     return [
         m
         for m in matchups
-        if (sport == "All" or m["sport"] == sport)
-        and team.strip().lower() in m["game"].lower()
+        if (f.sport == "All" or m["sport"] == f.sport)
+        and f.team.lower() in m["game"].lower()
         and (not status or m["status"] in status)
-        and (day == "All" or m["tip"].astimezone(ET).date() == day)
+        and (not f.start or f.start <= m["tip"].astimezone(ET).date() <= f.end)
         and (market == "All" or any(x["ticker"] for x in m["sides"]) == (market == "Available"))
     ]
 
@@ -171,7 +167,7 @@ def games_section(matchups: list[dict]) -> None:
     matchup_detail(labels[pick])
 
 
-def matchup_detail(m: dict) -> None:
+def matchup_detail(m: dict, key: str = "list") -> None:
     st.subheader(m["game"])
     kind = "conference game" if m["conference_game"] else "non-conference"
     neutral = ", neutral site" if m["neutral_site"] else ""
@@ -226,11 +222,16 @@ def compare_section(matchups: list[dict]) -> None:
         title="Model probability minus market-implied probability",
         x_title="Probability difference",
     )
-    components.chart(
+    points = components.chart(
         fig,
         "diff",
         "A probability difference is not a financial return: price, fees and risk limits decide "
         "whether it is worth anything. No sportsbook consensus source is connected.",
+        clickable=True,
     )
+    if points:
+        picked = [m for m in matchups if f"({m['game']})" in str(points[0]["y"])]
+        if picked:
+            matchup_detail(picked[0], key="compare")
     components.explain("probability_difference")
     st.markdown(f"Cost of one contract is its ask, paying {money(1)} if the team wins.")

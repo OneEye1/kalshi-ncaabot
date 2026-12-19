@@ -138,6 +138,7 @@ def prediction_results(s: Session) -> pd.DataFrame:
         .where(Game.status == "final", ModelPrediction.created_at < Game.start_time)
         .order_by(ModelPrediction.created_at, ModelPrediction.id)
     )
+    names = _team_names(s)
     latest = {}
     for pred, game in s.execute(q).all():
         if game.home_score is not None and game.away_score is not None:
@@ -150,10 +151,12 @@ def prediction_results(s: Session) -> pd.DataFrame:
             "model_version": p.model_version,
             "p_home": p.p_home,
             "home_won": int(g.home_score > g.away_score),
+            "home": names.get(g.home_team_id, "?"),
+            "away": names.get(g.away_team_id, "?"),
         }
         for p, g in latest.values()
     ]
-    cols = ["start", "sport", "season", "model_version", "p_home", "home_won"]
+    cols = ["start", "sport", "season", "model_version", "p_home", "home_won", "home", "away"]
     return pd.DataFrame(rows, columns=cols)
 
 
