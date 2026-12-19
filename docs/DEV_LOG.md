@@ -320,3 +320,16 @@ Fixed while starting it: `run_engine.ps1` exited immediately with code 1. Window
 - Decision 8, the risk and simulator defaults, approved as proposed. `config/trading.json` now has `approved: true`; no value changed.
 - The pre-registered rule for proposing `model_weight > 0` (docs/LIVE_TRADING.md) is approved and fixed for the season.
 - `model_weight` stays 0 for both sports, so the engine still records no paper trades; the shadow log keeps scoring the model.
+
+## 2026-12-19 — Dashboard rebuild to the advisor specification
+
+- Seven sections plus a glossary, click-to-open explanations, Advisor Presentation Mode.
+  `dashboard/pages.py` became `navigation.py` and `views/`; new `services.py` (data access),
+  `analytics.py` (read-only queries), `components.py`, `explanations.py`. Plotly added.
+- Approving now needs a confirmation tick and shows the maximum loss; mode changes are
+  confirmed. The header says "Running" only if the engine cycled in the last 25 minutes.
+- No engine, ledger or trading-rule change. 240 offline tests passed; pages checked in a
+  browser on the real database. Gaps against the spec are listed in `docs/DASHBOARD.md`.
+- Follow-up: whole cards open explanations; shared sidebar filters with reset; chart
+  click-through and activity-to-record navigation; date buttons on returns and activity.
+  244 offline tests.
