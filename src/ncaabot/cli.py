@@ -204,6 +204,63 @@ def cmd_status(a: argparse.Namespace) -> None:
     print(json.dumps(out, indent=2, default=str))
 
 
+def _models_dir():
+    return get_settings().data_dir / "models"
+
+
+def cmd_train(a: argparse.Namespace) -> None:
+    from ncaabot.models.pipeline import train_sport
+
+    for sport in _sports(a.sport):
+        res = train_sport(get_engine(), sport, _models_dir(), tune=a.tune)
+        r = res["report"]
+        brief = {
+            "sport": str(sport),
+            "saved": res["path"],
+            "selected": r["selected"],
+            "valid": r["valid"],
+            "test": r["test"],
+            "test_vs_elo": r["test_vs_elo"],
+            "kalshi_all": {
+                k: {kk: v[kk] for kk in ("n_games", "model", "market_mid")}
+                for k, v in r.get("kalshi", {}).get("all", {}).items()
+            },
+        }
+        print(json.dumps(brief, indent=2, default=str))
+
+
+def cmd_predict(a: argparse.Namespace) -> None:
+    from ncaabot.models.predict import predict_upcoming
+
+    for sport in _sports(a.sport):
+        df = predict_upcoming(
+            get_engine(), sport, _models_dir(), days_ahead=a.days, store=not a.no_store
+        )
+        print(
+            f"# {sport}: model {df.attrs['model_version']}, data as of "
+            f"{df.attrs['data_as_of']:%Y-%m-%d %H:%M} UTC, {len(df)} games"
+        )
+        print(df.drop(columns=["game_id"]).to_string(index=False))
+
+
+def cmd_report(a: argparse.Namespace) -> None:
+    from pathlib import Path
+
+    from ncaabot.models.report import render
+    from ncaabot.models.train import load_current
+
+    parts = []
+    for sport in _sports(a.sport):
+        _, manifest = load_current(_models_dir(), str(sport))
+        parts.append(render(str(sport), manifest))
+    text_out = "\n\n".join(parts) + "\n"
+    if a.out:
+        Path(a.out).write_text(text_out, encoding="utf-8")
+        print(f"wrote {a.out}")
+    else:
+        print(text_out)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="ncaabot", description=__doc__.splitlines()[0])
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -250,6 +307,24 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--once", action="store_true")
     p.add_argument("--games-interval-h", type=float, default=2.0)
     p.set_defaults(fn=cmd_record, with_games=True)
+
+    p = sub.add_parser("train", help="fit, select and evaluate win-probability models")
+    p.add_argument("--sport", choices=["mbb", "wbb", "both"], default="both")
+    p.add_argument(
+        "--tune", action="store_true", help="re-tune rating parameters (train split only)"
+    )
+    p.set_defaults(fn=cmd_train)
+
+    p = sub.add_parser("predict", help="win probabilities for upcoming games")
+    p.add_argument("--sport", choices=["mbb", "wbb", "both"], default="both")
+    p.add_argument("--days", type=float, default=2.0)
+    p.add_argument("--no-store", action="store_true", help="don't record the predictions")
+    p.set_defaults(fn=cmd_predict)
+
+    p = sub.add_parser("report", help="render the current models' evaluation as markdown")
+    p.add_argument("--sport", choices=["mbb", "wbb", "both"], default="both")
+    p.add_argument("--out", default=None, help="write to this file instead of stdout")
+    p.set_defaults(fn=cmd_report)
 
     p = sub.add_parser("status", help="show data coverage and last job runs")
     p.set_defaults(fn=cmd_status)

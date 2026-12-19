@@ -25,7 +25,7 @@ import re
 import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -70,8 +70,10 @@ def parse_rules_teams(rules: str) -> tuple[str, str, str] | None:
     yes, matchup = m["yes"].strip(), m["matchup"].strip()
     # Names can contain a separator word ("University at Albany"), so try every split
     # and prefer the one where a side equals the YES team.
-    splits = [(matchup[: s.start()].strip(), matchup[s.end():].strip())
-              for s in _SEP_RE.finditer(matchup)]
+    splits = [
+        (matchup[: s.start()].strip(), matchup[s.end() :].strip())
+        for s in _SEP_RE.finditer(matchup)
+    ]
     if not splits:
         return None
     n_yes = normalize(yes)
@@ -89,12 +91,16 @@ class TeamNames:
 
     @classmethod
     def build(cls, t: Team, aliases: list[str]) -> TeamNames:
-        exact = {normalize(x) for x in (t.location, t.short_name, t.display_name,
-                                         t.abbreviation) if x}
+        exact = {
+            normalize(x) for x in (t.location, t.short_name, t.display_name, t.abbreviation) if x
+        }
         exact |= {normalize(a) for a in aliases}
         exact.discard("")
-        fuzzy = tuple(n for n in (normalize(t.location), normalize(t.short_name),
-                                  normalize(t.display_name)) if n)
+        fuzzy = tuple(
+            n
+            for n in (normalize(t.location), normalize(t.short_name), normalize(t.display_name))
+            if n
+        )
         return cls(t.id, frozenset(exact), fuzzy)
 
     def score(self, name: str) -> tuple[float, bool]:
@@ -150,8 +156,15 @@ def match_market(
     elif n_b == n_yes and n_a != n_yes:
         n_opp = n_a
     else:
-        return MatchResult(UNMAPPED, detail={"reason": "yes team not identifiable in rules",
-                                             "yes": yes_name, "a": name_a, "b": name_b})
+        return MatchResult(
+            UNMAPPED,
+            detail={
+                "reason": "yes team not identifiable in rules",
+                "yes": yes_name,
+                "a": name_a,
+                "b": name_b,
+            },
+        )
     if not candidates:
         return MatchResult(UNMAPPED, detail={"reason": "no ESPN games near tip time"})
 
@@ -165,16 +178,32 @@ def match_market(
         return round((ref_tip - c.start_time).total_seconds() / 60.0, 1)
 
     # Pass 1: exact
-    exact = [(c, y) for c in candidates for y, o in ((c.home, c.away), (c.away, c.home))
-             if ex_yes(y) and ex_opp(o)]
+    exact = [
+        (c, y)
+        for c in candidates
+        for y, o in ((c.home, c.away), (c.away, c.home))
+        if ex_yes(y) and ex_opp(o)
+    ]
     if exact:
         chosen = _resolve_exact_duplicates(exact, ref_tip)
         if chosen is None:
-            return MatchResult(AMBIGUOUS, detail={"reason": "same teams in another nearby game",
-                                                  "games": sorted({c.game_id for c, _ in exact})})
+            return MatchResult(
+                AMBIGUOUS,
+                detail={
+                    "reason": "same teams in another nearby game",
+                    "games": sorted({c.game_id for c, _ in exact}),
+                },
+            )
         c, y = chosen
-        return MatchResult(MAPPED, c.game_id, y.team_id, "exact", 1.0, diff(c),
-                           {"candidates": len(candidates), "exact_games": len(exact)})
+        return MatchResult(
+            MAPPED,
+            c.game_id,
+            y.team_id,
+            "exact",
+            1.0,
+            diff(c),
+            {"candidates": len(candidates), "exact_games": len(exact)},
+        )
 
     # Pass 2: fuzzy, near Kalshi's tip time only
     near = [c for c in candidates if abs(c.start_time - ref_tip) <= fuzzy_window]
@@ -194,21 +223,30 @@ def match_market(
             s_yes, e_yes = (1.0, True) if ex_yes(yes_t) else sc(yes_t, n_yes)
             s_opp, e_opp = sc(opp_t, n_opp)
             scored.append((min(s_yes, s_opp), c, yes_t, opp_t, e_yes, e_opp, s_yes, s_opp))
-    scored.sort(key=lambda x: (x[0], -abs((x[1].start_time - ref_tip).total_seconds())),
-                reverse=True)
+    scored.sort(
+        key=lambda x: (x[0], -abs((x[1].start_time - ref_tip).total_seconds())), reverse=True
+    )
     combined, c, yes_t, opp_t, e_yes, e_opp, s_yes, s_opp = scored[0]
     others = [x for x in scored if x[1].game_id != c.game_id]
     second = others[0][0] if others else 0.0
-    detail = {"best": round(combined, 3), "second": round(second, 3), "s_yes": round(s_yes, 3),
-              "s_opp": round(s_opp, 3), "candidates": len(near)}
+    detail = {
+        "best": round(combined, 3),
+        "second": round(second, 3),
+        "s_yes": round(s_yes, 3),
+        "s_opp": round(s_opp, 3),
+        "candidates": len(near),
+    }
     method, conf = None, combined
     if combined >= 0.80 and combined - second >= 0.15:
         method = "fuzzy"
     elif (e_yes or e_opp) and min(s_yes, s_opp) >= 0.5:
         exact_team = yes_t.team_id if e_yes else opp_t.team_id
         # The exactly-matched team must not play any other game in the wide window.
-        in_other = any(exact_team in (g.home.team_id, g.away.team_id)
-                       for g in candidates if g.game_id != c.game_id)
+        in_other = any(
+            exact_team in (g.home.team_id, g.away.team_id)
+            for g in candidates
+            if g.game_id != c.game_id
+        )
         if not in_other:
             method, conf = "partial", 0.5 + 0.5 * min(s_yes, s_opp)
     if method is None:
@@ -229,8 +267,11 @@ def load_seed_aliases(s: Session, path: Path = SEED_ALIASES, strict: bool = Fals
     if not path.exists():
         return 0
     n = 0
-    lines = [ln for ln in path.read_text(encoding="utf-8").splitlines()
-             if ln.strip() and not ln.lstrip().startswith("#")]
+    lines = [
+        ln
+        for ln in path.read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.lstrip().startswith("#")
+    ]
     for row in csv.reader(lines):
         sport, source, alias, espn_id = (x.strip() for x in row[:4])
         team = s.scalar(select(Team).where(Team.sport == sport, Team.espn_team_id == espn_id))
@@ -241,11 +282,15 @@ def load_seed_aliases(s: Session, path: Path = SEED_ALIASES, strict: bool = Fals
             log.warning(msg)
             continue
         key = normalize(alias)
-        a = s.scalar(select(TeamAlias).where(TeamAlias.sport == sport, TeamAlias.source == source,
-                                             TeamAlias.alias == key))
+        a = s.scalar(
+            select(TeamAlias).where(
+                TeamAlias.sport == sport, TeamAlias.source == source, TeamAlias.alias == key
+            )
+        )
         if a is None:
-            s.add(TeamAlias(sport=sport, source=source, alias=key, team_id=team.id,
-                            method="manual"))
+            s.add(
+                TeamAlias(sport=sport, source=source, alias=key, team_id=team.id, method="manual")
+            )
         elif a.team_id != team.id or a.method != "manual":
             a.team_id, a.method = team.id, "manual"
         n += 1
@@ -269,8 +314,9 @@ def _resolve_exact_duplicates(
     if len({c.game_id for c, _ in pool}) == 1:
         return pool[0]
     near = [x for x in pool if abs(x[0].start_time - ref_tip) <= timedelta(hours=3)]
-    far_ok = all(abs(x[0].start_time - ref_tip) >= timedelta(hours=24)
-                 for x in pool if x not in near)
+    far_ok = all(
+        abs(x[0].start_time - ref_tip) >= timedelta(hours=24) for x in pool if x not in near
+    )
     if len({c.game_id for c, _ in near}) == 1 and far_ok:
         return near[0]
     return None
@@ -283,8 +329,14 @@ class Mapper:
     because Kalshi keeps a market open if a delayed game starts within 48h.
     """
 
-    def __init__(self, s: Session, sport: Sport, before: timedelta = timedelta(hours=30),
-                 after: timedelta = timedelta(hours=54), learn_threshold: float = 0.8) -> None:
+    def __init__(
+        self,
+        s: Session,
+        sport: Sport,
+        before: timedelta = timedelta(hours=30),
+        after: timedelta = timedelta(hours=54),
+        learn_threshold: float = 0.8,
+    ) -> None:
         self.s, self.sport, self.learn_threshold = s, sport, learn_threshold
         self.before, self.after = before, after
         self.reload()
@@ -306,11 +358,16 @@ class Mapper:
         # All games of the sport in memory, sorted by start (one query, then bisect).
         rows = self.s.execute(
             select(Game.id, Game.start_time, Game.home_team_id, Game.away_team_id, Game.status)
-            .where(Game.sport == self.sport).order_by(Game.start_time)
+            .where(Game.sport == self.sport)
+            .order_by(Game.start_time)
         ).all()
         self._starts = [r.start_time for r in rows]
-        self._games = [Candidate(r.id, r.start_time, self.names[r.home_team_id],
-                                 self.names[r.away_team_id], r.status) for r in rows]
+        self._games = [
+            Candidate(
+                r.id, r.start_time, self.names[r.home_team_id], self.names[r.away_team_id], r.status
+            )
+            for r in rows
+        ]
 
     def candidates(self, ref_tip: datetime) -> list[Candidate]:
         lo = bisect.bisect_left(self._starts, ref_tip - self.before)
@@ -321,8 +378,11 @@ class Mapper:
         store = self.uuid_alias if source == SRC_UUID else self.name_alias
         if alias in store:
             return
-        self.s.add(TeamAlias(sport=self.sport, source=source, alias=alias, team_id=team_id,
-                             method="learned"))
+        self.s.add(
+            TeamAlias(
+                sport=self.sport, source=source, alias=alias, team_id=team_id, method="learned"
+            )
+        )
         store[alias] = team_id
 
     def map_market(self, m: KalshiMarket) -> MatchResult:
@@ -363,8 +423,9 @@ def _apply(s: Session, link: MarketGameLink, r: MatchResult) -> MarketGameLink:
     return link
 
 
-def check_event_consistency(links: dict[str, MarketGameLink],
-                            markets: dict[str, KalshiMarket]) -> int:
+def check_event_consistency(
+    links: dict[str, MarketGameLink], markets: dict[str, KalshiMarket]
+) -> int:
     """Both markets of an event must map to the same game with different YES teams."""
     by_event: dict[str, list[str]] = defaultdict(list)
     for t, m in markets.items():
@@ -402,11 +463,22 @@ def map_markets(s: Session, tickers: list[str] | None = None, remap: bool = Fals
     return dict(counts)
 
 
-def _map_all(s: Session, markets: dict[str, KalshiMarket],
-             existing: dict[str, MarketGameLink], mappers: dict[Sport, Mapper],
-             links: dict[str, MarketGameLink], counts: dict[str, int], remap: bool) -> None:
-    for m in sorted(markets.values(), key=lambda m: (m.expected_expiration_time is None,
-                                                      m.expected_expiration_time or datetime.min)):
+def _map_all(
+    s: Session,
+    markets: dict[str, KalshiMarket],
+    existing: dict[str, MarketGameLink],
+    mappers: dict[Sport, Mapper],
+    links: dict[str, MarketGameLink],
+    counts: dict[str, int],
+    remap: bool,
+) -> None:
+    for m in sorted(
+        markets.values(),
+        key=lambda m: (
+            m.expected_expiration_time is None,
+            m.expected_expiration_time or datetime.min.replace(tzinfo=UTC),
+        ),
+    ):
         old = existing.get(m.ticker)
         if old is not None and old.status == MAPPED and not remap:
             links[m.ticker] = old

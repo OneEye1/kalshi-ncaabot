@@ -26,6 +26,9 @@ python scripts/check_marketdata.py [--save]
 ncaabot status                   # data coverage + last job runs
 ncaabot run                      # continuous price recording + ESPN refresh (read-only)
 ncaabot map [--remap]            # Kalshi market -> ESPN game mapping
+ncaabot train [--sport mbb] [--tune]   # fit/select/evaluate models, compare with Kalshi, register
+ncaabot predict [--days 2]       # pre-game probabilities for upcoming games (stored)
+ncaabot report --out docs/MODEL_REPORTS/<file>.md
 ```
 
 ## Conventions
@@ -37,4 +40,8 @@ ncaabot map [--remap]            # Kalshi market -> ESPN game mapping
 - **Kalshi time fields are not the tip.** `expected_expiration_time` = scheduled tip + 3 h; `occurrence_datetime` is missing on archived markets and can move. Use the mapped ESPN `Game.start_time`; fall back to `estimated_tip()` only for display. Trade only `market_game_links.status == "mapped"`.
 - Games are keyed `"{sport}:{espn_game_id}"`: old ESPN IDs repeat across men's and women's.
 - Team aliases: add hand-reviewed rows to `config/team_aliases.csv`; don't loosen fuzzy thresholds.
+- **No look-ahead.** Ratings and features for a game may use only games on *earlier dates*. Every new feature needs a perturbation test in `tests/test_models.py` (change results on/after a date; nothing on/before it may change).
+- Model work is per sport, never pooled. Rating parameters are tuned on the train split only (`config/model_params.json`); candidates are compared on valid; test is scored once. Seasons the final model was fitted on must never be used to judge it against Kalshi.
+- Models live in `data/models/<sport>/<timestamp>/` (manifest + pickle, not committed); `current.json` points to the active one.
+- Write text files with `encoding="utf-8"` (Windows defaults to cp1252).
 - Update `docs/DEV_LOG.md` and the README when a phase step completes.

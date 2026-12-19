@@ -148,7 +148,9 @@ class SdvProvider:
     ) -> tuple[list[GameRec], list[str]]:
         info = SPORTS[sport]
         sched = pd.read_parquet(
-            self._file(info.sdv_schedule_tag, info.sdv_schedule_file.format(season=season), max_age_h)
+            self._file(
+                info.sdv_schedule_tag, info.sdv_schedule_file.format(season=season), max_age_h
+            )
         )
         try:
             box_df = pd.read_parquet(

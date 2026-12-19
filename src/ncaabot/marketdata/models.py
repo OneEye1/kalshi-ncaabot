@@ -229,21 +229,30 @@ class Candlestick(_Base):
 
     @classmethod
     def from_api(cls, d: dict[str, Any]) -> Candlestick:
+        """Accepts both field styles: the series endpoint uses fixed-point names
+        (``close_dollars``, ``volume_fp``), the historical endpoint plain ones."""
         bid, ask, px = d.get("yes_bid") or {}, d.get("yes_ask") or {}, d.get("price") or {}
+
+        def dollars(o: dict[str, Any], k: str) -> Decimal | None:
+            return _dec(o.get(f"{k}_dollars", o.get(k)))
+
+        def fp(k: str) -> Decimal | None:
+            return _dec(d.get(f"{k}_fp", d.get(k)))
+
         return cls(
             end_period_ts=int(d["end_period_ts"]),
-            yes_bid_open=_dec(bid.get("open")),
-            yes_bid_high=_dec(bid.get("high")),
-            yes_bid_low=_dec(bid.get("low")),
-            yes_bid_close=_dec(bid.get("close")),
-            yes_ask_open=_dec(ask.get("open")),
-            yes_ask_high=_dec(ask.get("high")),
-            yes_ask_low=_dec(ask.get("low")),
-            yes_ask_close=_dec(ask.get("close")),
-            price_close=_dec(px.get("close")),
-            price_mean=_dec(px.get("mean")),
-            volume=_dec(d.get("volume")),
-            open_interest=_dec(d.get("open_interest")),
+            yes_bid_open=dollars(bid, "open"),
+            yes_bid_high=dollars(bid, "high"),
+            yes_bid_low=dollars(bid, "low"),
+            yes_bid_close=dollars(bid, "close"),
+            yes_ask_open=dollars(ask, "open"),
+            yes_ask_high=dollars(ask, "high"),
+            yes_ask_low=dollars(ask, "low"),
+            yes_ask_close=dollars(ask, "close"),
+            price_close=dollars(px, "close"),
+            price_mean=dollars(px, "mean"),
+            volume=fp("volume"),
+            open_interest=fp("open_interest"),
         )
 
 

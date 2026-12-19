@@ -1,0 +1,14 @@
+{
+  "mbb": {
+    "elo": {"k": 50, "hca": 90, "mov_exp": 0.8, "regress": 0.15, "init": 1500.0, "new_team": 1275},
+    "efficiency": {"lam": 4.0, "lam_tempo": 8.0, "carry": 1.0, "new_off": -6.0, "new_def": 6.0},
+    "tuned_on": "train split only (log loss, coordinate descent)",
+    "train_seasons": [2009, 2021]
+  },
+  "wbb": {
+    "elo": {"k": 60, "hca": 80, "mov_exp": 0.8, "regress": 0.1, "init": 1500.0, "new_team": 1275},
+    "efficiency": {"lam": 4.0, "lam_tempo": 8.0, "carry": 0.9, "new_off": -6.0, "new_def": 6.0},
+    "tuned_on": "train split only (log loss, coordinate descent)",
+    "train_seasons": [2011, 2021]
+  }
+}

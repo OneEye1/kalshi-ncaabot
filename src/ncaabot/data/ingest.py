@@ -77,8 +77,15 @@ def refresh_d1_teams(s: Session, sport: Sport, teams: list[TeamRec]) -> int:
     return len(ids)
 
 
-def _store_box(s: Session, game_id: str, box: Iterable[BoxRec], ids: dict[str, int],
-               home_espn: str, source: str, replace: bool = True) -> None:
+def _store_box(
+    s: Session,
+    game_id: str,
+    box: Iterable[BoxRec],
+    ids: dict[str, int],
+    home_espn: str,
+    source: str,
+    replace: bool = True,
+) -> None:
     if replace:
         s.execute(delete(TeamGameStats).where(TeamGameStats.game_id == game_id))
     for b in box:
@@ -87,9 +94,22 @@ def _store_box(s: Session, game_id: str, box: Iterable[BoxRec], ids: dict[str, i
                 game_id=game_id,
                 team_id=ids[b.espn_team_id],
                 is_home=b.espn_team_id == home_espn,
-                points=b.points, fgm=b.fgm, fga=b.fga, fg3m=b.fg3m, fg3a=b.fg3a,
-                ftm=b.ftm, fta=b.fta, orb=b.orb, drb=b.drb, trb=b.trb, ast=b.ast,
-                stl=b.stl, blk=b.blk, tov=b.tov, pf=b.pf, source=source,
+                points=b.points,
+                fgm=b.fgm,
+                fga=b.fga,
+                fg3m=b.fg3m,
+                fg3a=b.fg3a,
+                ftm=b.ftm,
+                fta=b.fta,
+                orb=b.orb,
+                drb=b.drb,
+                trb=b.trb,
+                ast=b.ast,
+                stl=b.stl,
+                blk=b.blk,
+                tov=b.tov,
+                pf=b.pf,
+                source=source,
             )
         )
 
@@ -100,11 +120,11 @@ def ingest_games(s: Session, sport: Sport, games: Iterable[GameRec]) -> IngestSt
     res = TeamResolver(s, sport)
     games = list(games)
     keys = [game_key(sport, g.espn_game_id) for g in games]
-    existing = {
-        g.id: g for g in s.scalars(select(Game).where(Game.id.in_(keys)))
-    } if len(games) <= 900 else {
-        g.id: g for g in s.scalars(select(Game).where(Game.sport == sport))
-    }
+    existing = (
+        {g.id: g for g in s.scalars(select(Game).where(Game.id.in_(keys)))}
+        if len(games) <= 900
+        else {g.id: g for g in s.scalars(select(Game).where(Game.sport == sport))}
+    )
     for g in games:
         st.games_seen += 1
         if g.sport != sport:
@@ -137,8 +157,7 @@ def ingest_games(s: Session, sport: Sport, games: Iterable[GameRec]) -> IngestSt
         if g.box:
             if v.box_ok:
                 ids = {home.espn_team_id: home.id, away.espn_team_id: away.id}
-                _store_box(s, key, g.box, ids, g.home.espn_team_id, g.source,
-                           replace=not is_new)
+                _store_box(s, key, g.box, ids, g.home.espn_team_id, g.source, replace=not is_new)
                 st.boxes_stored += 1
             else:
                 st.boxes_rejected += 1
@@ -156,16 +175,31 @@ def store_box(s: Session, sport: Sport, game_id: str, box: tuple[BoxRec, ...]) -
         return [f"{game_id}: game not in database"]
     home, away = s.get(Team, game.home_team_id), s.get(Team, game.away_team_id)
     probe = _G(
-        sport=sport, espn_game_id=game_id, season=game.season, season_type=game.season_type,
-        start_time=game.start_time, start_time_valid=game.start_time_valid, status=game.status,
-        status_detail=game.status_detail, neutral_site=game.neutral_site,
+        sport=sport,
+        espn_game_id=game_id,
+        season=game.season,
+        season_type=game.season_type,
+        start_time=game.start_time,
+        start_time_valid=game.start_time_valid,
+        status=game.status,
+        status_detail=game.status_detail,
+        neutral_site=game.neutral_site,
         conference_game=game.conference_game,
-        home=TeamRec(sport, home.espn_team_id), away=TeamRec(sport, away.espn_team_id),
-        home_score=game.home_score, away_score=game.away_score, box=box,
+        home=TeamRec(sport, home.espn_team_id),
+        away=TeamRec(sport, away.espn_team_id),
+        home_score=game.home_score,
+        away_score=game.away_score,
+        box=box,
     )
     v = validate_game(probe)
     if not v.box_ok:
         return v.issues
-    _store_box(s, game.id, box, {home.espn_team_id: home.id, away.espn_team_id: away.id},
-               home.espn_team_id, "espn_api")
+    _store_box(
+        s,
+        game.id,
+        box,
+        {home.espn_team_id: home.id, away.espn_team_id: away.id},
+        home.espn_team_id,
+        "espn_api",
+    )
     return []

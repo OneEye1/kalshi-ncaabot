@@ -13,8 +13,9 @@ See [docs/MASTER_PROMPT.md](docs/MASTER_PROMPT.md) for the full specification an
 | 1. Research & planning | ✅ Done |
 | 2. Project setup: repo, environment, database, read-only Kalshi client | ✅ Done |
 | 3. Data infrastructure: games, box scores, Kalshi↔ESPN mapping, price recording, Kalshi history | ✅ Done |
-| 4. Predictive modeling | Next |
-| 5–8. Models, paper trading, dashboard, integration, live paper trading | Planned |
+| 4. Predictive modeling: ratings, features, model selection, test, comparison with real Kalshi prices | ✅ Done |
+| 5. Paper-trading infrastructure | Next |
+| 6–8. Dashboard, integration, live paper trading | Planned |
 
 Details in [docs/DEV_LOG.md](docs/DEV_LOG.md).
 
@@ -47,6 +48,17 @@ ncaabot map                                # map Kalshi markets to ESPN games/te
 ncaabot status                             # coverage summary and last job runs
 ```
 
+### Models
+
+```powershell
+ncaabot train                              # both sports: fit, select, test, compare with Kalshi, register
+ncaabot train --sport wbb --tune           # also re-tune rating parameters (train seasons only; slow)
+ncaabot predict --days 2                   # probabilities for upcoming games, stored in model_predictions
+ncaabot report --out docs/MODEL_REPORTS/latest.md
+```
+
+Men's and women's models are separate. Seasons are split chronologically: train (to 2021), valid (2022–2024), test (2025–2026, scored once). The 2025-26 and 2026-27 seasons are never used for fitting, so they are also used to compare the model with real Kalshi prices. Results: [docs/MODEL_REPORTS/](docs/MODEL_REPORTS/).
+
 ### Running continuously
 
 `ncaabot run` records real Kalshi prices (top of book every 5 min; order books from 96 h before tip, every 2 min near tip; deduplicated, with an hourly heartbeat), maps new markets, refreshes ESPN games every 2 h and D1 teams weekly. It only reads data. Stop it with Ctrl+C.
@@ -76,11 +88,17 @@ src/ncaabot/
     providers/espn.py       ESPN public JSON (schedules, D1 teams, box scores)
     providers/sdv.py        sportsdataverse season files (historical backfill)
     validation.py ingest.py jobs.py team_mapping.py
+  features/                 point-in-time Elo, adjusted efficiency, Four Factors, form, rest
+  models/                   dataset/splits, tuning, candidate models, selection, registry, predict
+  backtest/kalshi.py        model vs. real pregame Kalshi quotes, after-fee edge table
+  trading/fees.py           Kalshi taker fee (fee type + multiplier read from the series)
   cli.py                    `ncaabot` command
 config/team_aliases.csv     hand-reviewed Kalshi-name -> ESPN team aliases
+config/model_params.json    rating parameters (tuned on train seasons only)
 alembic/                    database migrations
 scripts/                    check_marketdata.py, run_engine.ps1
-tests/                      safety, client, database, providers, mapping, recorder (+ opt-in live)
+tests/                      safety, client, database, providers, mapping, recorder,
+                            models (incl. no-look-ahead checks), predictions, Kalshi backtest (+ opt-in live)
 docs/                       spec, plan, dev log, architecture
 ```
 
