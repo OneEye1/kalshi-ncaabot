@@ -128,3 +128,55 @@
 **Implications for Phase 5**
 - The model alone should not drive paper trades. Its probabilities are worse than Kalshi's and its edges lose after fees.
 - Phase 5 should be built (simulator, ledger, risk) but trade only on a rule that proves positive EV out of sample. Otherwise it should log "no trade". Candidates: early-season effects, market-relative features (line movement, spread), and order-book-level backtests on the recorded snapshots.
+
+## 2026-12-19 — Phase 5: paper-trading infrastructure
+
+**Built** (all simulated; nothing can send an order anywhere)
+- `paper/config.py` + `config/trading.json`: the PHASE1_PLAN §3/§6 proposals.
+  - Balance $83.54, 0.25 Kelly, 5% per game (one side), 30% exposure, 50% cash reserve, 8% daily loss stop, 25% drawdown halt.
+  - Min EV 3¢ and min edge 3¢ after fees, min 10 contracts at the ask, max spread 5¢.
+  - Simulator: 50% of each displayed level, 60 s book age, 2 s latency re-check, 15 min pre-tip cutoff, 30 min tip-disagreement limit.
+  - Marked `approved: false`: decision 8 is still open. Unknown keys are rejected.
+- `trading/ev.py`, `sizing.py`, `risk.py`:
+  - EV is `p − ask − fee`, with an optional logit blend of model and market mid (`model_weight`).
+  - Fractional Kelly for a binary contract, then every cap; the binding limit is recorded.
+  - Risk checks fail closed and return every failed rule. They cover:
+    - controls (pause, emergency stop, halt);
+    - the pregame guard: mapped market, ESPN status `scheduled` with a valid tip, cutoff before tip, ESPN vs Kalshi tip (`expected_expiration_time − 3 h`) within 30 min, market `active`;
+    - freshness: book age, prediction age, prediction data before tip;
+    - one position per game, and the daily loss stop.
+- `paper/simulator.py`: immediate-or-cancel limit buys of YES walking the real book.
+  - Asks are derived from NO bids; fees are rounded up per level.
+  - With latency, a second real book is fetched and the fill takes the smaller size at the worse price. Nothing rests, so the maker fee is not needed.
+- `paper/ledger.py`: append-only cash journal (`ledger_entries`). Positions are derived from fills minus settlements.
+  - Settlement uses only Kalshi's official `result`; fair-price `scalar` settlements use `settlement_value`. Anything else waits.
+  - Equity marks positions to the real YES bid; a position without a quote ≤ 2 h old is marked at 0 and counted.
+  - Reconciliation checks: cash = deposits − fills + payouts; one trade entry per fill; no overfills; settled = filled contracts; no negative cash.
+- `paper/engine.py`: one cycle does the following.
+  - Expire stale recommendations, settle, mark, apply the drawdown halt.
+  - For each scheduled, mapped game 15 min–24 h out with a stored prediction: fetch both teams' markets and books (GET via `KalshiPublicClient`, stored as snapshots), pick the side with the best EV, check, size.
+  - Manual mode (default) stores a recommendation. `approve` re-evaluates with fresh data and can only shrink the size or lower the limit. Auto mode simulates the fill at once.
+  - Every order stores the prediction, model version, snapshot ids, sizing and rationale. Duplicate orders are prevented per game.
+- `backtest/replay.py`: chronological replay of the same EV, sizing, fee and portfolio rules from $83.54, on pregame candles for the seasons the model never saw.
+- CLI: `ncaabot paper status|cycle|approve|reject|mode|pause|resume|stop|reconcile|backtest`. `ncaabot run --paper` adds predictions every 2 h and a cycle every 10 min.
+- Migration `0004`: `paper_orders`, `paper_fills`, `ledger_entries`, `paper_settlements`, `paper_equity`, `trading_controls`.
+- Tests: 176 offline (35 new).
+  - Book walking, caps, the latency re-check, every risk rule, settlement (yes/no/scalar/unknown), and reconciliation catching a bogus entry.
+  - Engine: auto fill, manual approval with re-check, duplicates, emergency stop, drawdown halt, and the shipped config producing no trades.
+  - A new safety test: `paper/`, `trading/` and `backtest/` import no HTTP/socket library.
+
+**Replay results** (unseen seasons 2025-26 + 2026-27 so far; fills optimistic: no depth in candles)
+
+| Model weight | Men's | Women's |
+|---|---|---|
+| 1.0 (model only) | 30 trades, −$21.31 (−25.5%), halted 2025-11-08 | 12 trades, −$12.57 (−15.0%), halted 2025-11-26 |
+| 0.5 | 43 trades, −$20.51 (−24.6%), halted 2025-11-12 | 109 trades, +$6.29 (+7.5%), 25.7% drawdown, halted 2026-11-09 |
+| 0 (shipped) | no trades | no trades |
+
+The women's 0.5 row is one post-hoc weight on a noisy sample (+0.9¢/contract), not evidence of an edge. The shipped `model_weight` is 0 for both sports.
+
+**Live check**: one manual cycle on 154 upcoming games produced no recommendations. Skips: 148 edge/EV below minimum, 34 thin asks, 6 one-sided books, 2 where ESPN and Kalshi tips disagreed by more than 30 min.
+
+**Open**
+- Decision 8 (limits and simulator defaults) needs the owner's approval or changes.
+- A strategy with positive out-of-sample EV is still missing. Candidates: market-relative features, line movement, early-season effects. Recorded order books (since 2026-12-18) will allow depth-aware replays.

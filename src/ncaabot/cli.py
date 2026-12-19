@@ -126,6 +126,21 @@ def cmd_record(a: argparse.Namespace) -> None:
                 7 * 86400,
                 lambda: {sp.value: refresh_teams(espn, eng, sp) for sp in Sport},
             )
+        if getattr(a, "paper", False):
+            from ncaabot.models.predict import predict_upcoming
+            from ncaabot.paper.config import load_config
+            from ncaabot.paper.engine import PaperEngine
+
+            eng = get_engine()
+            paper = PaperEngine(eng, k, load_config())
+            rec.periodic["predict"] = (
+                a.predict_interval_h * 3600,
+                lambda: {
+                    sp.value: len(predict_upcoming(eng, sp, _models_dir(), days_ahead=2))
+                    for sp in Sport
+                },
+            )
+            rec.periodic["paper_cycle"] = (a.paper_interval_min * 60, paper.cycle)
         if a.once:
             print(rec.tick())
             return
@@ -261,6 +276,79 @@ def cmd_report(a: argparse.Namespace) -> None:
         print(text_out)
 
 
+def _paper_engine():
+    from ncaabot.marketdata.kalshi_public import KalshiPublicClient
+    from ncaabot.paper.config import load_config
+    from ncaabot.paper.engine import PaperEngine
+
+    return KalshiPublicClient.from_settings(), PaperEngine, load_config()
+
+
+def cmd_paper(a: argparse.Namespace) -> None:
+    """Paper-trading controls. Everything here is simulated; nothing is sent anywhere."""
+    from ncaabot.paper import ledger
+    from ncaabot.paper.config import load_config
+    from ncaabot.paper.report import paper_status
+
+    cfg = load_config()
+    if a.action == "backtest":
+        from ncaabot.backtest.replay import replay, unseen_inputs
+
+        for sport in _sports(a.arg or "both"):
+            quotes, p_home, version = unseen_inputs(get_engine(), sport, _models_dir())
+            w = a.weight if a.weight is not None else cfg.model_weight[sport.value]
+            r = replay(quotes, p_home, cfg, w)
+            out = {
+                "sport": sport.value,
+                "model": version,
+                "summary": r.summary,
+                "skipped": r.skipped,
+            }
+            print(json.dumps(out, indent=2))
+        return
+    if a.action in ("cycle", "approve"):
+        client, Engine_, cfg = _paper_engine()
+        with client:
+            pe = Engine_(get_engine(), client, cfg)
+            if not cfg.approved:
+                print("WARNING: trading config not yet approved (config/trading.json)")
+            if a.action == "cycle":
+                print(json.dumps(pe.cycle(), indent=2, default=str))
+            else:
+                o = pe.approve(int(a.arg))
+                print(f"order {o.id}: {o.status} - {o.reason}")
+        return
+    with session_scope() as s:
+        now = datetime.now(UTC)
+        ledger.ensure_initialized(s, cfg, now)
+        ctl = ledger.controls(s)
+        if a.action == "reject":
+            from ncaabot.db.models import PaperOrder
+
+            o = s.get(PaperOrder, int(a.arg))
+            if o is None or o.status != "pending_approval":
+                raise SystemExit(f"order {a.arg} is not awaiting approval")
+            o.status, o.reason = "rejected", "rejected by user"
+        elif a.action == "pause":
+            ctl.paused = True
+        elif a.action == "resume":
+            ctl.paused = False
+            ctl.emergency_stop = False
+            if a.arg == "clear-halt":
+                ctl.halted, ctl.halt_reason = False, ""
+        elif a.action == "stop":
+            ctl.emergency_stop = True  # pending recommendations expire on the next cycle
+        elif a.action == "mode":
+            if a.arg not in ("manual", "auto"):
+                raise SystemExit("mode must be 'manual' or 'auto'")
+            ctl.mode = a.arg
+        elif a.action == "reconcile":
+            problems = ledger.reconcile(s, cfg)
+            print("ledger consistent" if not problems else "\n".join(problems))
+            return
+        print(json.dumps(paper_status(s, cfg, now), indent=2, default=str))
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="ncaabot", description=__doc__.splitlines()[0])
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -306,6 +394,13 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("run", help="record prices + refresh ESPN games periodically")
     p.add_argument("--once", action="store_true")
     p.add_argument("--games-interval-h", type=float, default=2.0)
+    p.add_argument(
+        "--paper",
+        action="store_true",
+        help="also issue predictions and run paper-trading cycles (simulated)",
+    )
+    p.add_argument("--predict-interval-h", type=float, default=2.0)
+    p.add_argument("--paper-interval-min", type=float, default=10.0)
     p.set_defaults(fn=cmd_record, with_games=True)
 
     p = sub.add_parser("train", help="fit, select and evaluate win-probability models")
@@ -325,6 +420,37 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sport", choices=["mbb", "wbb", "both"], default="both")
     p.add_argument("--out", default=None, help="write to this file instead of stdout")
     p.set_defaults(fn=cmd_report)
+
+    p = sub.add_parser("paper", help="paper ledger and controls (simulated; nothing is sent)")
+    p.add_argument(
+        "action",
+        choices=[
+            "status",
+            "cycle",
+            "approve",
+            "reject",
+            "pause",
+            "resume",
+            "stop",
+            "mode",
+            "reconcile",
+            "backtest",
+        ],
+    )
+    p.add_argument(
+        "arg",
+        nargs="?",
+        default=None,
+        help="order id (approve/reject), manual|auto (mode), clear-halt (resume), "
+        "mbb|wbb|both (backtest)",
+    )
+    p.add_argument(
+        "--weight",
+        type=float,
+        default=None,
+        help="backtest only: model weight in the model/market blend (default: config)",
+    )
+    p.set_defaults(fn=cmd_paper)
 
     p = sub.add_parser("status", help="show data coverage and last job runs")
     p.set_defaults(fn=cmd_status)

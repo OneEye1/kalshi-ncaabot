@@ -29,6 +29,8 @@ ncaabot map [--remap]            # Kalshi market -> ESPN game mapping
 ncaabot train [--sport mbb] [--tune]   # fit/select/evaluate models, compare with Kalshi, register
 ncaabot predict [--days 2]       # pre-game probabilities for upcoming games (stored)
 ncaabot report --out docs/MODEL_REPORTS/<file>.md
+ncaabot paper status|cycle|approve N|reject N|mode auto|pause|resume|stop|reconcile
+ncaabot paper backtest both --weight 1.0   # replay paper rules on unseen seasons
 ```
 
 ## Conventions
@@ -43,5 +45,6 @@ ncaabot report --out docs/MODEL_REPORTS/<file>.md
 - **No look-ahead.** Ratings and features for a game may use only games on *earlier dates*. Every new feature needs a perturbation test in `tests/test_models.py` (change results on/after a date; nothing on/before it may change).
 - Model work is per sport, never pooled. Rating parameters are tuned on the train split only (`config/model_params.json`); candidates are compared on valid; test is scored once. Seasons the final model was fitted on must never be used to judge it against Kalshi.
 - Models live in `data/models/<sport>/<timestamp>/` (manifest + pickle, not committed); `current.json` points to the active one.
+- Paper trading: limits come from `config/trading.json` (decision 8 defaults, `approved: false` until the owner approves). Never change limits or `model_weight` without the owner's say-so. Cash comes only from `ledger_entries`; positions are derived from fills minus settlements. `ncaabot paper reconcile` must stay clean. Settle only from Kalshi's official `result`/`settlement_value`.
 - Write text files with `encoding="utf-8"` (Windows defaults to cp1252).
 - Update `docs/DEV_LOG.md` and the README when a phase step completes.

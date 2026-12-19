@@ -14,8 +14,9 @@ See [docs/MASTER_PROMPT.md](docs/MASTER_PROMPT.md) for the full specification an
 | 2. Project setup: repo, environment, database, read-only Kalshi client | ✅ Done |
 | 3. Data infrastructure: games, box scores, Kalshi↔ESPN mapping, price recording, Kalshi history | ✅ Done |
 | 4. Predictive modeling: ratings, features, model selection, test, comparison with real Kalshi prices | ✅ Done |
-| 5. Paper-trading infrastructure | Next |
-| 6–8. Dashboard, integration, live paper trading | Planned |
+| 5. Paper-trading infrastructure: simulator, ledger, EV, sizing, risk, settlement, replay backtest | ✅ Done (risk defaults awaiting approval) |
+| 6. Dashboard | Next |
+| 7–8. Integration, live paper trading | Planned |
 
 Details in [docs/DEV_LOG.md](docs/DEV_LOG.md).
 
@@ -59,6 +60,24 @@ ncaabot report --out docs/MODEL_REPORTS/latest.md
 
 Men's and women's models are separate. Seasons are split chronologically: train (to 2021), valid (2022–2024), test (2025–2026, scored once). The 2025-26 and 2026-27 seasons are never used for fitting, so they are also used to compare the model with real Kalshi prices. Results: [docs/MODEL_REPORTS/](docs/MODEL_REPORTS/).
 
+### Paper trading (simulated)
+
+Every figure below is **simulated**. Orders and fills exist only in the bot's own ledger, filled against real Kalshi order books; nothing is sent to any exchange.
+
+```powershell
+ncaabot paper status                # cash, positions marked to the real bid, P&L, pending recommendations
+ncaabot paper cycle                 # one decision cycle: settle, mark, evaluate upcoming games
+ncaabot paper approve 12            # manual mode: re-check order 12 with fresh data, then simulate the fill
+ncaabot paper reject 12
+ncaabot paper mode auto             # or manual (default)
+ncaabot paper pause | resume | stop # stop = emergency stop; "resume clear-halt" clears a drawdown halt
+ncaabot paper reconcile             # ledger consistency check
+ncaabot paper backtest both --weight 1.0   # replay the rules on unseen seasons' pregame quotes
+ncaabot run --paper                 # recorder + predictions every 2 h + a paper cycle every 10 min
+```
+
+Limits, simulator assumptions and the strategy live in [config/trading.json](config/trading.json). They are the PHASE1_PLAN proposals (decision 8) and are **not yet approved**. `model_weight` is 0 for both sports, so the engine only trades where the market contradicts itself (in practice never). Phase 4 and the Phase 5 replay found no out-of-sample edge for the model: trading on it alone lost 25% and hit the drawdown halt within weeks in both sports.
+
 ### Running continuously
 
 `ncaabot run` records real Kalshi prices (top of book every 5 min; order books from 96 h before tip, every 2 min near tip; deduplicated, with an hourly heartbeat), maps new markets, refreshes ESPN games every 2 h and D1 teams weekly. It only reads data. Stop it with Ctrl+C.
@@ -91,14 +110,17 @@ src/ncaabot/
   features/                 point-in-time Elo, adjusted efficiency, Four Factors, form, rest
   models/                   dataset/splits, tuning, candidate models, selection, registry, predict
   backtest/kalshi.py        model vs. real pregame Kalshi quotes, after-fee edge table
-  trading/fees.py           Kalshi taker fee (fee type + multiplier read from the series)
+  backtest/replay.py        chronological replay of the paper rules on historical quotes
+  trading/                  fees, EV and model/market blend, fractional-Kelly sizing, risk checks
+  paper/                    config, execution simulator, ledger + settlement, engine, status
   cli.py                    `ncaabot` command
 config/team_aliases.csv     hand-reviewed Kalshi-name -> ESPN team aliases
 config/model_params.json    rating parameters (tuned on train seasons only)
+config/trading.json         paper-trading limits and simulator assumptions (awaiting approval)
 alembic/                    database migrations
 scripts/                    check_marketdata.py, run_engine.ps1
 tests/                      safety, client, database, providers, mapping, recorder,
-                            models (incl. no-look-ahead checks), predictions, Kalshi backtest (+ opt-in live)
+                            models (incl. no-look-ahead checks), predictions, Kalshi backtest, paper trading (+ opt-in live)
 docs/                       spec, plan, dev log, architecture
 ```
 
@@ -106,6 +128,7 @@ docs/                       spec, plan, dev log, architecture
 
 - `KalshiPublicClient` has only `get_*` / `iter_*` read methods.
 - Every request passes through `GuardedTransport`, which rejects: non-GET methods, non-HTTPS, hosts other than Kalshi's production API host, paths outside the public market-data allow-list, account and trading path segments (`portfolio`, `orders`, ...), auth headers, and request bodies. This also applies if the underlying `httpx` client is used directly.
+- The paper engine reaches Kalshi only through `KalshiPublicClient`; `paper/`, `trading/` and `backtest/` import no HTTP or socket library (tested).
 - `tests/test_safety.py` covers all of the above. It also statically scans the source tree for signing, credential and order code, and checks dependencies for crypto/exchange SDKs.
 
 ## Data sources and attribution
