@@ -50,7 +50,7 @@ from ncaabot.trading.sizing import SizingInputs, size_position
 log = logging.getLogger(__name__)
 ZERO = Decimal(0)
 CENT = Decimal("0.01")
-LIVE = ("pending_approval",)
+LIVE = ("pending_approval", "approved")  # approved = approved in the dashboard, not yet booked
 HELD = ("filled", "partially_filled")
 
 
@@ -81,10 +81,12 @@ class PaperEngine:
         cfg: TradingConfig,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         sleep: Callable[[float], None] = time.sleep,
+        cfg_loader: Callable[[], TradingConfig] | None = None,
     ) -> None:
         self.engine = engine
         self.client = client
         self.cfg = cfg
+        self.cfg_loader = cfg_loader  # re-read before every cycle (dashboard edits apply)
         self.clock = clock
         self.sleep = sleep
 
@@ -237,7 +239,7 @@ class PaperEngine:
         return check(ctx, self.cfg)
 
     def _size(self, s: Session, c: Candidate, fee: tuple[str, Decimal], now: datetime):
-        eq = ledger.mark_equity(s, now)
+        eq = ledger.mark_equity(s, now, store=False)
         unit = c.best_ask + taker_fee_per_contract(c.best_ask, Decimal(1), *fee)
         return size_position(
             SizingInputs(
@@ -391,6 +393,8 @@ class PaperEngine:
 
     # ------------------------------------------------------------------ public API
     def cycle(self) -> dict[str, Any]:
+        if self.cfg_loader is not None:
+            self.cfg = self.cfg_loader()
         now = self.clock()
         summary: dict[str, Any] = {"at": now.isoformat()}
         with session_scope(self.engine) as s:
@@ -402,6 +406,7 @@ class PaperEngine:
         reasons: Counter[str] = Counter()
         recorded = []
         if blocked is None:
+            summary["approvals"] = self.process_approved()
             with session_scope(self.engine) as s:
                 games = [g.id for g in self.upcoming_games(s, now)]
             for gid in games:
@@ -452,8 +457,10 @@ class PaperEngine:
         still passes every check, at no more than the approved size."""
         with session_scope(self.engine) as s:
             o = s.get(PaperOrder, order_id)
-            if o is None or o.status != "pending_approval":
+            if o is None or o.status not in LIVE:
                 raise ValueError(f"order {order_id} is not awaiting approval")
+            if self._blocked(s):
+                raise ValueError(f"paper trading is {self._blocked(s)}")
             now = self.clock()
             if o.expires_at <= now:
                 o.status, o.reason = "expired", "approval_window_passed"
@@ -476,10 +483,30 @@ class PaperEngine:
             }
             return self._execute(s, o, c, d["_fee"])
 
+    def process_approved(self) -> dict[str, Any]:
+        """Book orders approved in the dashboard (status ``approved``). Each one is
+        re-checked with fresh market data first. A failure (e.g. network) leaves the
+        order approved, to be retried until it expires."""
+        if self.cfg_loader is not None:
+            self.cfg = self.cfg_loader()
+        with session_scope(self.engine) as s:
+            if self._blocked(s):
+                return {"blocked": self._blocked(s)}
+            ids = list(s.scalars(select(PaperOrder.id).where(PaperOrder.status == "approved")))
+        out: dict[str, Any] = {}
+        for oid in ids:
+            try:
+                o = self.approve(oid)
+                out[str(oid)] = o.status
+            except Exception as e:  # noqa: BLE001 - keep going; the order stays approved
+                log.warning("paper: approved order %s not processed: %s", oid, e)
+                out[str(oid)] = f"error: {e}"
+        return out
+
     def reject(self, order_id: int, reason: str = "rejected by user") -> None:
         with session_scope(self.engine) as s:
             o = s.get(PaperOrder, order_id)
-            if o is None or o.status != "pending_approval":
+            if o is None or o.status not in LIVE:
                 raise ValueError(f"order {order_id} is not awaiting approval")
             o.status, o.reason = "rejected", reason
 

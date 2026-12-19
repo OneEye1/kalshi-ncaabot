@@ -214,10 +214,14 @@ def latest_bid(s: Session, ticker: str, max_age: timedelta, now: datetime) -> De
 
 
 def mark_equity(
-    s: Session, now: datetime, max_quote_age: timedelta = timedelta(hours=2)
+    s: Session,
+    now: datetime,
+    max_quote_age: timedelta = timedelta(hours=2),
+    store: bool = True,
 ) -> PaperEquity:
     """Mark open positions to the real YES bid (liquidation value). A position without a
-    recent quote is marked at 0 and counted in ``unmarked`` (conservative)."""
+    recent quote is marked at 0 and counted in ``unmarked`` (conservative). With
+    ``store=False`` the snapshot is computed but not saved (read-only views)."""
     value = ZERO
     unmarked = 0
     positions = open_positions(s)
@@ -236,8 +240,9 @@ def mark_equity(
         open_cost=sum((p.basis for p in positions.values()), ZERO),
         unmarked=unmarked,
     )
-    s.add(eq)
-    s.flush()
+    if store:
+        s.add(eq)
+        s.flush()
     return eq
 
 

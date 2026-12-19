@@ -1,0 +1,12 @@
+# Local-only dashboard: never listen on other interfaces, no telemetry.
+[server]
+address = "127.0.0.1"
+headless = true
+
+[client]
+# Viewer toolbar: no "Deploy" button (the app must never be published).
+toolbarMode = "viewer"
+
+[browser]
+gatherUsageStats = false
+serverAddress = "localhost"

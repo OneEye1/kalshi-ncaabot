@@ -18,7 +18,7 @@ LABEL = "Paper ledger - simulated (no orders are sent to any exchange)"
 
 def paper_status(s: Session, cfg: TradingConfig, now: datetime) -> dict[str, Any]:
     ctl = ledger.controls(s)
-    eq = ledger.mark_equity(s, now)
+    eq = ledger.mark_equity(s, now, store=False)
     setts = list(s.scalars(select(PaperSettlement)))
     realized = sum((x.payout - x.cost_basis for x in setts), Decimal(0))
     unrealized = eq.positions_value - eq.open_cost

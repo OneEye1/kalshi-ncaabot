@@ -132,7 +132,7 @@ def cmd_record(a: argparse.Namespace) -> None:
             from ncaabot.paper.engine import PaperEngine
 
             eng = get_engine()
-            paper = PaperEngine(eng, k, load_config())
+            paper = PaperEngine(eng, k, load_config(), cfg_loader=load_config)
             rec.periodic["predict"] = (
                 a.predict_interval_h * 3600,
                 lambda: {
@@ -141,6 +141,8 @@ def cmd_record(a: argparse.Namespace) -> None:
                 },
             )
             rec.periodic["paper_cycle"] = (a.paper_interval_min * 60, paper.cycle)
+            # Orders approved in the dashboard are booked on the next loop tick.
+            rec.periodic["paper_approvals"] = (0, paper.process_approved)
         if a.once:
             print(rec.tick())
             return
@@ -305,6 +307,11 @@ def cmd_paper(a: argparse.Namespace) -> None:
                 "skipped": r.skipped,
             }
             print(json.dumps(out, indent=2))
+            if a.save:
+                from ncaabot.backtest.replay import save_result
+
+                out["trades"] = r.trades
+                print(f"saved {save_result(out, get_settings().data_dir / 'backtests')}")
         return
     if a.action in ("cycle", "approve"):
         client, Engine_, cfg = _paper_engine()
@@ -347,6 +354,34 @@ def cmd_paper(a: argparse.Namespace) -> None:
             print("ledger consistent" if not problems else "\n".join(problems))
             return
         print(json.dumps(paper_status(s, cfg, now), indent=2, default=str))
+
+
+def cmd_dashboard(a: argparse.Namespace) -> None:
+    """Start the Streamlit dashboard on 127.0.0.1 (local only, no telemetry)."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    app = Path(__file__).parent / "dashboard" / "app.py"
+    cmd = [
+        sys.executable,
+        "-m",
+        "streamlit",
+        "run",
+        str(app),
+        "--server.address",
+        "127.0.0.1",
+        "--server.port",
+        str(a.port),
+        "--server.headless",
+        "true",
+        "--client.toolbarMode",
+        "viewer",
+        "--browser.gatherUsageStats",
+        "false",
+    ]
+    print(f"Dashboard: http://localhost:{a.port}  (Ctrl+C to stop)")
+    raise SystemExit(subprocess.call(cmd))  # noqa: S603 - fixed args: our interpreter + app
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -450,7 +485,14 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="backtest only: model weight in the model/market blend (default: config)",
     )
+    p.add_argument(
+        "--save", action="store_true", help="backtest only: save results for the dashboard"
+    )
     p.set_defaults(fn=cmd_paper)
+
+    p = sub.add_parser("dashboard", help="start the local Streamlit dashboard")
+    p.add_argument("--port", type=int, default=8501)
+    p.set_defaults(fn=cmd_dashboard)
 
     p = sub.add_parser("status", help="show data coverage and last job runs")
     p.set_defaults(fn=cmd_status)

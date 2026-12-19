@@ -214,3 +214,19 @@ def unseen_inputs(engine, sport, models_dir) -> tuple[pd.DataFrame, pd.Series, s
     quotes = quotes[quotes.game_id.isin(p_home.index)].copy()
     quotes.attrs.update(attrs)
     return quotes, p_home, f"{sport}/{manifest['created_at']}"
+
+
+def save_result(result: dict, out_dir) -> Any:
+    """Write a replay result (summary, skips, trades) as JSON for the dashboard."""
+    import json
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    w = str(result["summary"]["model_weight"]).replace(".", "p")
+    path = out_dir / f"replay_{result['sport']}_w{w}_{ts}.json"
+    result = {**result, "created_at": ts}
+    path.write_text(json.dumps(result, indent=2, default=str), encoding="utf-8")
+    return path
